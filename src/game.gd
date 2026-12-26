@@ -50,16 +50,15 @@ func is_fighting() -> bool:
 	return hud.screen == HudView.Screen.FIGHT
 
 
+## Every fight starts fresh, with its attack chooser fixed before the first cue.
 func start_fight() -> void:
+	state.policy = history.make_policy()
+	state.restart()
+	input_adapter.clear()
 	hud.screen = HudView.Screen.FIGHT
 	history.dismiss_notice()
 	_reset_presentation()
 	_play_phase_sound(state.phase)
-
-
-func restart_fight() -> void:
-	state.restart()
-	start_fight()
 
 
 ## Leaving an unfinished fight cancels it: nothing is recorded.
@@ -111,7 +110,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed(&"pause") and not state.is_over():
 		set_paused(not paused)
 	elif event.is_action_pressed(&"restart") and (paused or state.is_over()):
-		restart_fight()
+		start_fight()
 	elif not paused and not state.is_over():
 		input_adapter.handle(event)
 
@@ -125,8 +124,8 @@ func _title_input(event: InputEvent) -> void:
 		history.select_slot(2)
 	elif event.is_action_pressed(&"slot_3"):
 		history.select_slot(3)
-	elif event.is_action_pressed(&"toggle_watching"):
-		history.toggle_watching()
+	elif event.is_action_pressed(&"cycle_mode"):
+		history.cycle_mode()
 	elif event.is_action_pressed(&"erase_history"):
 		if hud.erase_armed_ticks > 0:
 			history.erase()

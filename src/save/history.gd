@@ -5,12 +5,15 @@ extends RefCounted
 const CombatState = preload("res://src/core/combat_state.gd")
 const HabitProfile = preload("res://src/core/habit_profile.gd")
 const ProfileStore = preload("res://src/save/profile_store.gd")
+const FixedPolicy = preload("res://src/core/fixed_policy.gd")
+const AdaptivePolicy = preload("res://src/core/adaptive_policy.gd")
 
 var store: ProfileStore
 var slot: int = 1
 var profile: HabitProfile
 var notice: String = ""           ## Something the player should know about the save.
 var writable: bool = true
+var seeds := RandomNumberGenerator.new()  ## Seeds each fight's draws.
 
 var last_counts: Dictionary = {}  ## Dodges of the last finished fight.
 var last_recorded: bool = false   ## Whether that fight went into the history.
@@ -20,6 +23,7 @@ var _handled_fight: int = -1
 
 func _init(profile_store: ProfileStore) -> void:
 	store = profile_store
+	seeds.randomize()
 	_load(store.load_selected_slot())
 
 
@@ -38,11 +42,25 @@ func is_watching() -> bool:
 	return profile.mode != HabitProfile.MODE_FIXED
 
 
-func toggle_watching() -> void:
+func is_adaptive() -> bool:
+	return profile.mode == HabitProfile.MODE_ADAPTIVE
+
+
+## Adaptive, then Observe, then Fixed, and round again.
+func cycle_mode() -> void:
 	if not writable:
 		return
-	profile.mode = HabitProfile.MODE_FIXED if is_watching() else HabitProfile.MODE_OBSERVE
+	var next: int = (HabitProfile.MODES.find(profile.mode) + 1) % HabitProfile.MODES.size()
+	profile.mode = HabitProfile.MODES[next]
 	_report(store.save_slot(slot, profile))
+
+
+## The attack chooser for a fight about to start. An adaptive one gets a copy of
+## what earlier fights showed.
+func make_policy() -> FixedPolicy:
+	if not is_adaptive():
+		return FixedPolicy.new()
+	return AdaptivePolicy.new(profile.effective_counts(), seeds.randi())
 
 
 func erase() -> void:
@@ -80,6 +98,8 @@ func _load(number: int) -> void:
 	notice = ""
 	last_counts = {}
 	last_recorded = false
+	if result.get("upgraded", false) and is_adaptive():
+		notice = "Slot %d: the sentry can now adapt. Press O to change that." % slot
 	match result["status"]:
 		ProfileStore.Status.RECOVERED:
 			notice = "Slot %d was damaged. Restored the previous save." % slot

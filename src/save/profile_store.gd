@@ -43,7 +43,8 @@ func load_slot(slot: int) -> Dictionary:
 		if _is_too_new(data):
 			return {"profile": profile, "status": Status.TOO_NEW}
 		if profile.load_dict(data):
-			return {"profile": profile, "status": Status.LOADED}
+			var upgraded: bool = int(data["version"]) < HabitProfile.VERSION
+			return {"profile": profile, "status": Status.LOADED, "upgraded": upgraded}
 		_set_aside(path)
 		status = Status.DAMAGED
 

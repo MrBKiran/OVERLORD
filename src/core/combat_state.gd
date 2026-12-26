@@ -47,6 +47,7 @@ func _init(new_config: CombatConfig = null, new_policy: FixedPolicy = null) -> v
 
 ## Clears every timer, buffer, counter and observation and starts a new fight.
 func restart() -> void:
+	policy.reset()
 	fight_id += 1
 	tick = 0
 	outcome = Outcome.NONE
@@ -188,6 +189,7 @@ func _begin_exchange(ready_length: int) -> void:
 	var choice: Dictionary = policy.choose(records.size())
 	record.follow_up_lane = choice["lane"]
 	record.follow_up_reason = choice["reason"]
+	record.follow_up_forced = choice["forced"]
 	records.append(record)
 
 	previous_lane = player_lane

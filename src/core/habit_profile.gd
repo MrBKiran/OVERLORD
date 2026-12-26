@@ -3,17 +3,18 @@ extends RefCounted
 ##
 ## Only opening dodges are counted. `total_*` are straight counts for the player
 ## to read. `effective_*` halve on every recorded fight so that old habits fade;
-## the adaptive policy will use them in Milestone 3. Nothing reads them to choose
-## an attack yet.
+## in adaptive mode a copy of them sets the odds of the next fight's follow-ups.
 
 const ExchangeRecord = preload("res://src/core/exchange_record.gd")
+const PatternPolicy = preload("res://src/core/pattern_policy.gd")
 
-const VERSION := 1
-const MODE_FIXED := "fixed"       ## Never records.
-const MODE_OBSERVE := "observe"   ## Records, still plays the fixed pattern.
-const MODES: Array[String] = [MODE_FIXED, MODE_OBSERVE]
+const VERSION := 2                  ## 2 added the adaptive mode.
+const MODE_ADAPTIVE := "adaptive"   ## Records, and uses earlier fights.
+const MODE_OBSERVE := "observe"     ## Records, still plays the fixed pattern.
+const MODE_FIXED := "fixed"         ## Never records.
+const MODES: Array[String] = [MODE_ADAPTIVE, MODE_OBSERVE, MODE_FIXED]
 
-var mode: String = MODE_OBSERVE
+var mode: String = MODE_ADAPTIVE
 var fights: int = 0
 var total_left: int = 0
 var total_right: int = 0
@@ -48,8 +49,13 @@ func add_fight(counts: Dictionary) -> void:
 	total_left += left
 	total_right += right
 	total_none += none
-	effective_left = 0.5 * effective_left + left
-	effective_right = 0.5 * effective_right + right
+	var faded: Vector2 = PatternPolicy.finish_round(effective_counts(), Vector2(left, right))
+	effective_left = faded.x
+	effective_right = faded.y
+
+
+func effective_counts() -> Vector2:
+	return Vector2(effective_left, effective_right)
 
 
 ## Forget what was seen. The chosen mode is a setting, so it stays.
@@ -73,12 +79,15 @@ func to_dict() -> Dictionary:
 
 
 ## Fills this profile from saved data. Returns false, changing nothing, if the
-## data is not a complete and sensible version 1 profile.
+## data is not a complete and sensible profile of this or an earlier version.
 func load_dict(data: Variant) -> bool:
 	if not data is Dictionary:
 		return false
 	var root: Dictionary = data
-	if not _is_count(root.get("version")) or int(root["version"]) != VERSION:
+	if not _is_count(root.get("version")):
+		return false
+	var version: int = int(root["version"])
+	if version < 1 or version > VERSION:
 		return false
 	var saved_mode: Variant = root.get("mode")
 	if not saved_mode is String or not MODES.has(saved_mode):
@@ -95,6 +104,9 @@ func load_dict(data: Variant) -> bool:
 			return false
 
 	mode = saved_mode
+	# Version 1 had no adaptive mode; its "watching on" becomes adaptive.
+	if version == 1 and mode == MODE_OBSERVE:
+		mode = MODE_ADAPTIVE
 	fights = int(root["fights"])
 	total_left = int(total["left"])
 	total_right = int(total["right"])

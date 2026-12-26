@@ -12,6 +12,8 @@ const Sfx = preload("res://src/audio/sfx.gd")
 const HabitProfile = preload("res://src/core/habit_profile.gd")
 const ProfileStore = preload("res://src/save/profile_store.gd")
 const History = preload("res://src/save/history.gd")
+const AdaptivePolicy = preload("res://src/core/adaptive_policy.gd")
+const PatternPolicy = preload("res://src/core/pattern_policy.gd")
 const ScriptedPlayers = preload("res://tests/scripted_players.gd")
 
 ## Every save made by a test goes under here, never into the player's folder.
@@ -88,6 +90,15 @@ func _run() -> void:
 		test_erase_removes_history_and_backup,
 		test_history_does_not_change_the_fixed_pattern,
 		test_scripted_players_baseline,
+		test_reference_odds,
+		test_hundred_seeds_shift_with_a_habit,
+		test_no_third_identical_sweep,
+		test_adaptive_boss_is_frozen_at_fight_start,
+		test_dodges_cannot_change_an_adaptive_boss,
+		test_cold_start_and_erase_are_neutral,
+		test_modes_pick_the_boss,
+		test_version_1_save_is_upgraded,
+		test_learning_follows_and_recovers,
 	]
 	var real_saves: Dictionary = snapshot(REAL_SAVES)
 	for test: Callable in rules:
@@ -96,7 +107,7 @@ func _run() -> void:
 
 	var scenes: Array[Callable] = [
 		test_scene_pause_and_restart, test_scene_play_to_the_end,
-		test_scene_records_only_finished_fights, test_scene_title_menu]
+		test_scene_records_only_finished_fights, test_scene_title_menu, test_scene_adaptive_rematch]
 	for test: Callable in scenes:
 		_test = test.get_method()
 		await test.call()
@@ -497,7 +508,8 @@ func test_a_finished_fight_is_recorded_once() -> void:
 func test_watching_off_records_nothing() -> void:
 	var folder: String = fresh_folder("off")
 	var history: History = new_history(folder)
-	history.toggle_watching()
+	history.cycle_mode()
+	history.cycle_mode()
 	var before: Dictionary = snapshot(folder)
 	var state := CombatState.new()
 	play_bot(state)
@@ -551,7 +563,7 @@ func test_damaged_save_without_backup_is_kept() -> void:
 		"",
 		"[1, 2]",
 		'{"version": 1, "mode": "observe", "fights": -1, "total": {}, "effective": {}}',
-		JSON.stringify(seen(1, 0).to_dict()).replace("observe", "cheat"),
+		JSON.stringify(seen(1, 0).to_dict()).replace("adaptive", "cheat"),
 	]
 	for text: String in bad:
 		var folder: String = fresh_folder("damaged")
@@ -567,14 +579,14 @@ func test_damaged_save_without_backup_is_kept() -> void:
 func test_save_from_a_newer_version_is_untouched() -> void:
 	var folder: String = fresh_folder("newer")
 	var path: String = ProfileStore.new(folder).path_for(1)
-	var newer: String = '{"version": 2, "something": "new"}'
+	var newer: String = '{"version": %d, "something": "new"}' % (HabitProfile.VERSION + 1)
 	write_file(path, newer)
 	var history: History = new_history(folder)
 	check(not history.writable and history.notice.contains("newer"), "read only, and says so")
 	var state := CombatState.new()
 	play_bot(state)
 	history.record_fight(state)
-	history.toggle_watching()
+	history.cycle_mode()
 	history.erase()
 	check(history.store.save_slot(1, seen(1, 1)) != OK, "the store refuses too")
 	check(FileAccess.get_file_as_string(path) == newer, "file is byte for byte the same")
@@ -625,6 +637,175 @@ func test_scripted_players_baseline() -> void:
 			"%s: every fixed-pattern hit is avoidable" % ScriptedPlayers.NAMES[style])
 
 
+# --- the adaptive boss -------------------------------------------------------
+
+## The lanes an adaptive boss commits to, with no fight around it.
+func draws(policy: AdaptivePolicy, count: int) -> Array[int]:
+	var lanes: Array[int] = []
+	for i: int in count:
+		lanes.append(policy.choose(i)["lane"])
+	return lanes
+
+
+func lanes_of(state: CombatState) -> Array[int]:
+	var lanes: Array[int] = []
+	for record: CombatState.ExchangeRecord in state.records:
+		lanes.append(record.follow_up_lane)
+	return lanes
+
+
+func close_to(a: Vector3, b: Vector3) -> bool:
+	return a.is_equal_approx(b)
+
+
+## The worked numbers from the design brief.
+func test_reference_odds() -> void:
+	var neutral: Vector3 = PatternPolicy.weights(Vector2.ZERO, true)
+	var leftish: Vector3 = PatternPolicy.weights(Vector2(8, 2), true)
+	check(close_to(neutral, Vector3(0.3, 0.3, 0.4)), "neutral odds: %s" % neutral)
+	check(close_to(leftish, Vector3(0.5, 0.1, 0.4)), "eight left, two right: %s" % leftish)
+	check(close_to(PatternPolicy.weights(Vector2(5, 0), true), neutral), "under six dodges stays neutral")
+	check(close_to(PatternPolicy.weights(Vector2(100, 0), true), Vector3(0.5, 0.1, 0.4)), "bias is capped")
+	check(close_to(PatternPolicy.weights(Vector2(8, 2), false), neutral), "learning off is neutral")
+	check(PatternPolicy.select_lane(neutral, 0.4, 0, 0) == 1, "0.40 picks right when neutral")
+	check(PatternPolicy.select_lane(leftish, 0.4, 0, 0) == -1, "0.40 picks left once learned")
+	check(PatternPolicy.select_lane(leftish, 0.4, -1, 2) == 0, "after two lefts it becomes a pulse")
+	var reversed: Vector2 = PatternPolicy.finish_round(Vector2(8, 2), Vector2(2, 8))
+	check(reversed == Vector2(6, 9), "old fights halve: %s" % reversed)
+	var after: Vector3 = PatternPolicy.weights(reversed, true)
+	check(after.y > after.x, "and the odds now favour right")
+
+
+func test_hundred_seeds_shift_with_a_habit() -> void:
+	var learned: int = 0
+	var balanced: int = 0
+	var rng := RandomNumberGenerator.new()
+	for seed_number: int in 100:
+		rng.seed = seed_number
+		var streaks: Array[Array] = [[0, 0], [0, 0]]  # [previous, streak] per boss
+		for draw: int in 20:
+			var roll: float = rng.randf()
+			var odds: Array[Vector3] = [
+				PatternPolicy.weights(Vector2(8, 2), true), PatternPolicy.weights(Vector2(8, 2), false)]
+			for boss: int in 2:
+				var lane: int = PatternPolicy.select_lane(odds[boss], roll, streaks[boss][0], streaks[boss][1])
+				streaks[boss] = [lane, streaks[boss][1] + 1 if lane == streaks[boss][0] else 1]
+				if lane == -1:
+					learned += int(boss == 0)
+					balanced += int(boss == 1)
+	print("      100 seeds x 20 draws: %d left sweeps learned, %d neutral" % [learned, balanced])
+	check(learned > balanced + 200, "left %d learned vs %d neutral" % [learned, balanced])
+
+
+func test_no_third_identical_sweep() -> void:
+	var forced: int = 0
+	for counts: Vector2 in [Vector2(100, 0), Vector2(0, 100)]:
+		for seed_number: int in 100:
+			var policy := AdaptivePolicy.new(counts, seed_number)
+			var previous: Array[int] = [0, 0]
+			for i: int in 30:
+				var choice: Dictionary = policy.choose(i)
+				var lane: int = choice["lane"]
+				forced += int(choice["forced"])
+				check(lane == 0 or not (previous[0] == lane and previous[1] == lane),
+					"three %d sweeps with seed %d" % [lane, seed_number])
+				previous = [previous[1], lane]
+	check(forced > 0, "the limit was actually exercised")
+	var repeat := AdaptivePolicy.new(Vector2(8, 2), 7)
+	var first: Array[int] = draws(repeat, 20)
+	repeat.reset()
+	check(draws(repeat, 20) == first, "a seed reproduces its fight")
+
+
+func test_adaptive_boss_is_frozen_at_fight_start() -> void:
+	var history: History = new_history(fresh_folder("frozen"))
+	history.profile.add_fight({"left": 8, "right": 2, "none": 0})
+	history.seeds.seed = 1
+	var policy := history.make_policy() as AdaptivePolicy
+	var odds: Vector3 = policy.weights()
+	history.profile.add_fight({"left": 0, "right": 40, "none": 0})
+	check(policy.weights() == odds and policy.counts == Vector2(8, 2), "later history does not reach it")
+
+
+## Same seed, same history, opposite dodging: the boss commits to the same lanes.
+func test_dodges_cannot_change_an_adaptive_boss() -> void:
+	for seed_number: int in 20:
+		var runs: Array[Array] = []
+		for direction: int in [-1, 1]:
+			var state := CombatState.new(null, AdaptivePolicy.new(Vector2(8, 2), seed_number))
+			while not state.is_over():
+				var steps: Array[int] = []
+				if state.phase == Phase.OPENING and state.phase_tick == 15:
+					steps.append(direction)
+				state.step(steps)
+			runs.append(lanes_of(state))
+		var shared: int = mini(runs[0].size(), runs[1].size())
+		check(runs[0].slice(0, shared) == runs[1].slice(0, shared),
+			"seed %d: %s vs %s" % [seed_number, runs[0], runs[1]])
+
+
+func test_cold_start_and_erase_are_neutral() -> void:
+	var history: History = new_history(fresh_folder("cold"))
+	var neutral := Vector3(0.3, 0.3, 0.4)
+	check(close_to((history.make_policy() as AdaptivePolicy).weights(), neutral), "no history, no bias")
+	history.profile.add_fight({"left": 9, "right": 0, "none": 0})
+	check((history.make_policy() as AdaptivePolicy).weights().x > 0.4, "a habit moves the odds")
+	history.erase()
+	check(close_to((history.make_policy() as AdaptivePolicy).weights(), neutral), "erasing removes it")
+
+
+func test_modes_pick_the_boss() -> void:
+	var history: History = new_history(fresh_folder("modes"))
+	check(history.is_adaptive() and history.make_policy() is AdaptivePolicy, "new slots adapt")
+	history.cycle_mode()
+	check(history.profile.mode == "observe" and not history.make_policy() is AdaptivePolicy,
+		"observe plays the fixed pattern")
+	var state := CombatState.new(null, history.make_policy())
+	play_bot(state)
+	history.record_fight(state)
+	check(history.profile.fights == 1, "but records")
+	history.cycle_mode()
+	check(history.profile.mode == "fixed" and not history.make_policy() is AdaptivePolicy, "fixed is fixed")
+
+
+func test_version_1_save_is_upgraded() -> void:
+	var old: String = '{"version": 1, "mode": "%s", "fights": 2, ' \
+		+ '"total": {"left": 7, "right": 1, "none": 0}, "effective": {"left": 5.5, "right": 0.5}}'
+	for case: Array in [["observe", "adaptive"], ["fixed", "fixed"]]:
+		var folder: String = fresh_folder("upgrade")
+		var store := ProfileStore.new(folder)
+		var text: String = old % case[0]
+		write_file(store.path_for(1), text)
+		var history: History = new_history(folder)
+		check(history.profile.total_left == 7 and history.profile.effective_left == 5.5, "history kept")
+		check(history.profile.mode == case[1], "%s becomes %s" % case)
+		check(history.notice.contains("adapt") == (case[1] == "adaptive"), "told only if behaviour changes")
+		check(store.save_slot(1, history.profile) == OK, "saves")
+		check(FileAccess.get_file_as_string(store.path_for(1)).contains('"version": 2'), "as version 2")
+		check(FileAccess.get_file_as_string(store.backup_path_for(1)) == text, "old file kept as backup")
+
+
+func test_learning_follows_and_recovers() -> void:
+	var boss := ScriptedPlayers.Boss
+	var habit: int = ScriptedPlayers.Style.ALWAYS_LEFT
+	var learned: Dictionary = ScriptedPlayers.run_session(habit, 100, false, boss.ADAPTIVE)
+	var neutral: Dictionary = ScriptedPlayers.run_session(habit, 100, false, boss.RANDOM)
+	var share: Callable = func(t: Dictionary) -> float:
+		return float(t["used"][0]) / (t["used"][0] + t["used"][1] + t["used"][2])
+	check(share.call(learned) > share.call(neutral) + 0.1,
+		"left sweeps: %.2f learned, %.2f neutral" % [share.call(learned), share.call(neutral)])
+
+	var switched: HabitProfile = ScriptedPlayers.run_session(
+		ScriptedPlayers.Style.SWITCHING, 5, true, boss.ADAPTIVE)["profile"]
+	var odds: Vector3 = PatternPolicy.weights(switched.effective_counts(), true)
+	check(odds.y > odds.x, "two fights after switching, the odds have turned: %s" % odds)
+
+	for style: int in ScriptedPlayers.NAMES.size():
+		var answered: Dictionary = ScriptedPlayers.run_session(style, 50, true, boss.ADAPTIVE)
+		check(answered["hits"] == 0 and answered["wins"] == 50,
+			"%s: a quick player is never forced to take a hit" % ScriptedPlayers.NAMES[style])
+
+
 # --- the real main scene, driven by key events -------------------------------
 
 func key_event(key: Key, pressed: bool = true) -> InputEventKey:
@@ -668,6 +849,7 @@ func test_scene_pause_and_restart() -> void:
 	check(not game.is_fighting() and state.tick == 0, "title screen does not run the rules")
 	press(KEY_ENTER)
 	check(game.is_fighting(), "enter starts the fight")
+	var first_fight: int = state.fight_id
 	await frames(100)
 	check(state.phase == Phase.OPENING, "the opening cue appears")
 	press(KEY_A)
@@ -675,7 +857,7 @@ func test_scene_pause_and_restart() -> void:
 	check(state.player_lane == -1, "A dodges left through the real input path")
 
 	press(KEY_R)
-	check(state.tick > 0 and state.fight_id == 1, "R does nothing during live play")
+	check(state.tick > 0 and state.fight_id == first_fight, "R does nothing during live play")
 
 	press(KEY_ESCAPE)
 	var frozen: Array = [state.tick, state.phase, state.phase_tick, state.player_lane, state.shot_cooldown]
@@ -692,7 +874,7 @@ func test_scene_pause_and_restart() -> void:
 	game.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
 	check(game.paused, "losing focus pauses")
 	press(KEY_R)
-	check(not game.paused and state.fight_id == 2 and state.tick == 0, "R restarts from pause")
+	check(not game.paused and state.fight_id == first_fight + 1 and state.tick == 0, "R restarts from pause")
 	await close_scene(game)
 
 
@@ -769,13 +951,15 @@ func test_scene_title_menu() -> void:
 	check(history.slot == 2 and history.profile.fights == 0, "2 picks slot 2")
 	press(KEY_1)
 	press(KEY_O)
-	check(not history.is_watching(), "O turns watching off")
+	check(history.profile.mode == "observe" and history.is_watching(), "O: adaptive to observe")
 	press(KEY_O)
-	check(history.is_watching(), "and on again")
+	check(history.profile.mode == "fixed" and not history.is_watching(), "then fixed")
+	press(KEY_O)
+	check(history.is_adaptive(), "and back to adaptive")
 
 	press(KEY_BACKSPACE)
-	press(KEY_O)
-	press(KEY_O)
+	press(KEY_2)
+	press(KEY_1)
 	press(KEY_BACKSPACE)
 	check(history.profile.total_left == 3, "another key withdraws the erase request")
 	await frames(HudView.ERASE_CONFIRM_TICKS + 5)
@@ -787,4 +971,44 @@ func test_scene_title_menu() -> void:
 	check(history.notice.contains("erased"), "erasing is confirmed on screen")
 	press(KEY_ENTER)
 	check(history.notice.is_empty(), "the message does not follow you into the fight")
+	await close_scene(game)
+
+
+func test_scene_adaptive_rematch() -> void:
+	var folder: String = fresh_folder("scene_adaptive")
+	ProfileStore.new(folder).save_slot(1, seen(8, 2))
+	var game: Node = await open_scene(folder)
+	var state: CombatState = game.state
+	var history: History = game.history
+	history.seeds.seed = 5
+
+	press(KEY_ENTER)
+	var policy := state.policy as AdaptivePolicy
+	check(policy != null and policy.counts == Vector2(8, 2), "the fight uses the saved history")
+	check(state.current_record().follow_up_reason.contains("left 50%"), "first attack drawn from it")
+
+	var guard: int = 0
+	while not state.is_over() and guard < 4000:
+		var commands: Array = bot_commands(state)
+		for direction: int in commands[0]:
+			press(KEY_A if direction < 0 else KEY_D)
+		if commands[1]:
+			press(KEY_SPACE)
+		await physics_frame
+		guard += 1
+	await frames(HudView.RESULT_DELAY_TICKS + 5)
+	check(history.profile.fights == 2, "the fight was added")
+
+	press(KEY_R)
+	var rematch := state.policy as AdaptivePolicy
+	check(rematch != policy and rematch.counts == history.profile.effective_counts(),
+		"the rematch learns from the fight just finished")
+	check(rematch.seed_value != policy.seed_value, "with new draws")
+
+	press(KEY_ESCAPE)
+	press(KEY_T)
+	press(KEY_O)
+	press(KEY_ENTER)
+	check(not state.policy is AdaptivePolicy, "observe mode plays the fixed pattern")
+	check(state.current_record().follow_up_lane == -1, "starting on the left")
 	await close_scene(game)
