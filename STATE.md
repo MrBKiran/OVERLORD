@@ -7,7 +7,7 @@
   the hands-on checklist in `README.md` passes on the target PC.
 - **Engine:** Godot 4.8 stable, standard build, Compatibility renderer, 60 ticks/s.
 
-### Verified (Linux cloud machine, Godot 4.8 from nixpkgs, no GPU)
+### Verified in the cloud (Linux machine, Godot 4.8 from nixpkgs, no GPU)
 
 - `godot --headless --path . --import`: no errors.
 - `godot --headless --path . --script res://tests/run.gd`: `PASS 22 tests, 630 checks`.
@@ -15,11 +15,17 @@
 - The game was rendered with software OpenGL and screenshots of the title, each
   warning, vent, hit, pause, victory and defeat were inspected.
 
+### Verified on the target PC (Windows, RTX 5050, official Godot 4.8 stable)
+
+- Project import: no errors.
+- Test suite: `PASS 22 tests, 630 checks`.
+- The game launched and was still responding after 10 seconds with no errors.
+
 ### Not verified
 
 - Playing it by hand: feel, timing, readability and difficulty.
 - Sound: it is generated and triggered, but nobody has heard it.
-- Windows, the RTX 5050, frame rate, window resizing and Alt-Tab on a real desktop.
+- Frame rate, window resizing and Alt-Tab on a real desktop.
 - Identical hit ticks at different frame rates (the rules count ticks only, but
   the replay comparison is planned for M5).
 - A standalone export.
