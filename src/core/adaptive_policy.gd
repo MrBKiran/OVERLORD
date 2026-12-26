@@ -47,4 +47,12 @@ func choose(_exchange_index: int) -> Dictionary:
 		roundi(odds.x * 100.0), roundi(odds.y * 100.0), roundi(odds.z * 100.0)]
 	if forced:
 		reason = "No third sweep the same way, so centre"
-	return {"lane": lane, "reason": reason, "forced": forced}
+	return {"lane": lane, "reason": reason, "forced": forced, "expects": expects()}
+
+
+## The side it has learned to expect, or 0 while its odds are even.
+func expects() -> int:
+	var odds: Vector3 = weights()
+	if is_equal_approx(odds.x, odds.y):
+		return 0
+	return -1 if odds.x > odds.y else 1

@@ -6,6 +6,7 @@ const CombatState = preload("res://src/core/combat_state.gd")
 const HabitProfile = preload("res://src/core/habit_profile.gd")
 const FixedPolicy = preload("res://src/core/fixed_policy.gd")
 const AdaptivePolicy = preload("res://src/core/adaptive_policy.gd")
+const Bot = preload("res://tests/bot.gd")
 
 ## Who chooses the follow-ups in a session.
 enum Boss {
@@ -40,16 +41,15 @@ static func opening_direction(style: Style, fight_index: int, exchange_number: i
 ## Plays one fight to the end. With `answers_follow_up` false the player dodges
 ## by habit and then holds still, which shows how often the boss catches it.
 static func play(style: Style, fight_index: int, answers_follow_up: bool,
-		policy: FixedPolicy = null) -> CombatState:
-	var state := CombatState.new(null, policy)
+		policy: FixedPolicy = null, stage: int = 1) -> CombatState:
+	var state := CombatState.new(null, policy, stage)
 	while not state.is_over() and state.tick < 20000:
 		var steps: Array[int] = []
 		var reacted: bool = state.phase_tick == REACTION_TICKS
 		if reacted and state.phase == CombatState.Phase.OPENING:
 			steps.append(opening_direction(style, fight_index, state.current_record().number))
-		elif reacted and state.phase == CombatState.Phase.FOLLOW_UP and answers_follow_up:
-			if state.threatened_lane() == state.player_lane:
-				steps.append(-1 if state.player_lane >= 0 else 1)
+		elif state.phase == CombatState.Phase.FOLLOW_UP and answers_follow_up:
+			steps = Bot.dodge(state, REACTION_TICKS)
 		var fire: bool = state.phase == CombatState.Phase.VENT and state.shot_cooldown == 0 \
 			and state.phase_tick >= REACTION_TICKS
 		state.step(steps, fire)

@@ -11,6 +11,7 @@ const PlayerView = preload("res://src/view/player_view.gd")
 const FxView = preload("res://src/view/fx_view.gd")
 const HudView = preload("res://src/view/hud_view.gd")
 const Sfx = preload("res://src/audio/sfx.gd")
+const Stage = preload("res://src/core/stage.gd")
 const History = preload("res://src/save/history.gd")
 const ProfileStore = preload("res://src/save/profile_store.gd")
 
@@ -31,6 +32,11 @@ var history: History
 var paused: bool = false
 var reduced_motion: bool = false
 
+## Wall-clock ticks the picture holds on a heavy blow. The rules simply do not
+## advance, so no timing inside the fight changes, and keys pressed meanwhile
+## are applied on the next tick.
+var _hit_stop: int = 0
+
 var _time: int = 0
 
 
@@ -43,7 +49,7 @@ func _ready() -> void:
 	hud.state = state
 	history = History.new(ProfileStore.new(save_folder))
 	hud.history = history
-	hud.reset()
+	go_to_title()
 
 
 func is_fighting() -> bool:
@@ -53,19 +59,23 @@ func is_fighting() -> bool:
 ## Every fight starts fresh, with its attack chooser fixed before the first cue.
 func start_fight() -> void:
 	state.policy = history.make_policy()
+	state.set_stage(history.battle)
 	state.restart()
 	input_adapter.clear()
 	hud.screen = HudView.Screen.FIGHT
 	history.dismiss_notice()
 	_reset_presentation()
-	_play_phase_sound(state.phase)
+	sfx.intensity = state.stage.number
+	sfx.play(&"ui_confirm")
 
 
 ## Leaving an unfinished fight cancels it: nothing is recorded.
 func go_to_title() -> void:
+	state.set_stage(history.battle)
 	state.restart()
 	hud.screen = HudView.Screen.TITLE
 	_reset_presentation()
+	sfx.intensity = 1
 
 
 func set_paused(value: bool) -> void:
@@ -79,6 +89,7 @@ func set_paused(value: bool) -> void:
 func _reset_presentation() -> void:
 	set_paused(false)
 	sfx.stop_all()
+	_hit_stop = 0
 	arena.reset()
 	boss.reset()
 	player.reset()
@@ -99,6 +110,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if sfx.muted:
 			sfx.stop_all()
 		hud.queue_redraw()
+	elif event.is_action_pressed(&"toggle_music"):
+		sfx.music_on = not sfx.music_on
+		hud.music_on = sfx.music_on
+		hud.queue_redraw()
 	elif event.is_action_pressed(&"toggle_motion"):
 		_set_reduced_motion(not reduced_motion)
 	elif event.is_action_pressed(&"quit") and (not is_fighting() or paused or state.is_over()):
@@ -111,6 +126,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		set_paused(not paused)
 	elif event.is_action_pressed(&"restart") and (paused or state.is_over()):
 		start_fight()
+	elif event.is_action_pressed(&"confirm") and hud.results_visible() and not paused:
+		if state.outcome == CombatState.Outcome.VICTORY and state.stage.number < history.unlocked:
+			history.select_battle(state.stage.number + 1)
+			start_fight()
 	elif not paused and not state.is_over():
 		input_adapter.handle(event)
 
@@ -118,6 +137,11 @@ func _unhandled_input(event: InputEvent) -> void:
 func _title_input(event: InputEvent) -> void:
 	if event.is_action_pressed(&"confirm") or event.is_action_pressed(&"fire"):
 		start_fight()
+	elif event.is_action_pressed(&"move_left") or event.is_action_pressed(&"move_right"):
+		var direction: int = -1 if event.is_action_pressed(&"move_left") else 1
+		history.select_battle(history.battle + direction)
+		sfx.play(&"ui_move")
+		go_to_title()
 	elif event.is_action_pressed(&"slot_1"):
 		history.select_slot(1)
 	elif event.is_action_pressed(&"slot_2"):
@@ -159,12 +183,19 @@ func _physics_process(_delta: float) -> void:
 	if paused:
 		return
 	_time += 1
+	if _hit_stop > 0:
+		_hit_stop -= 1
+		world.position = Vector2.ZERO if reduced_motion else Vector2(sin(_hit_stop * 2.6), cos(_hit_stop * 3.4)) * 6.0
+		return
 	if is_fighting():
-		for event: CombatEvent in state.step(input_adapter.take_steps(), input_adapter.take_fire()):
+		var events: Array[CombatEvent] = state.step(
+			input_adapter.take_steps(), input_adapter.take_fire(), input_adapter.take_lance())
+		for event: CombatEvent in events:
 			boss.on_event(event)
 			player.on_event(event)
 			fx.on_event(event)
 			_play_event_sound(event)
+			_hold_for(event)
 			if event.kind == CombatEvent.Kind.FIGHT_ENDED:
 				history.record_fight(state)
 
@@ -179,22 +210,62 @@ func _physics_process(_delta: float) -> void:
 		world.position = Vector2(sin(_time * 2.3), cos(_time * 3.1)) * fx.shake
 
 
+func _hold_for(event: CombatEvent) -> void:
+	if reduced_motion:
+		return
+	match event.kind:
+		CombatEvent.Kind.STRIKE:
+			if event.hit:
+				_hit_stop = maxi(_hit_stop, 7)
+		CombatEvent.Kind.SHOT_HIT:
+			if event.lance:
+				_hit_stop = maxi(_hit_stop, 5)
+		CombatEvent.Kind.SHELL_BROKEN:
+			_hit_stop = maxi(_hit_stop, 12)
+		CombatEvent.Kind.FIGHT_ENDED:
+			_hit_stop = maxi(_hit_stop, 20)
+
+
 func _play_event_sound(event: CombatEvent) -> void:
 	match event.kind:
 		CombatEvent.Kind.PHASE_STARTED:
 			_play_phase_sound(event.phase)
+		CombatEvent.Kind.WARNING:
+			sfx.play(_lane_warning(event.lane))
 		CombatEvent.Kind.MOVED:
 			sfx.play(&"dodge")
 		CombatEvent.Kind.STRIKE:
 			sfx.play(&"hurt" if event.hit else &"strike")
 		CombatEvent.Kind.SHOT_HIT:
-			sfx.play(&"shot")
+			sfx.stop(&"charge")
+			sfx.play(&"lance" if event.lance else &"shot")
 			sfx.play(&"core_hit")
 		CombatEvent.Kind.SHOT_SHIELDED:
-			sfx.play(&"shot")
+			sfx.stop(&"charge")
+			sfx.play(&"lance" if event.lance else &"shot")
 			sfx.play(&"shield")
+		CombatEvent.Kind.CHARGE_STARTED:
+			sfx.play(&"charge")
+		CombatEvent.Kind.CHARGE_CANCELLED:
+			sfx.stop(&"charge")
+			sfx.play(&"charge_cancel")
+		CombatEvent.Kind.NERVE:
+			sfx.play(&"nerve")
+		CombatEvent.Kind.BAITED:
+			sfx.play(&"baited")
+		CombatEvent.Kind.SHELL_CLOSED:
+			sfx.play(&"shell_close")
+		CombatEvent.Kind.SHELL_BROKEN:
+			sfx.play(&"shell_break")
 		CombatEvent.Kind.FIGHT_ENDED:
+			sfx.stop(&"charge")
 			sfx.play(&"victory" if event.hit else &"defeat")
+
+
+## Left and right cues are panned, so a sweep can be told by ear.
+func _lane_warning(lane: int) -> StringName:
+	var sounds: Array[StringName] = [&"warn_left", &"warn_pulse", &"warn_right"]
+	return sounds[lane + 1]
 
 
 func _play_phase_sound(phase: int) -> void:
@@ -202,7 +273,13 @@ func _play_phase_sound(phase: int) -> void:
 		CombatState.Phase.OPENING:
 			sfx.play(&"warn_opening")
 		CombatState.Phase.FOLLOW_UP:
-			var sounds: Array[StringName] = [&"warn_left", &"warn_pulse", &"warn_right"]
-			sfx.play(sounds[state.current_record().follow_up_lane + 1])
+			var record: CombatState.ExchangeRecord = state.current_record()
+			match record.kind:
+				Stage.Kind.DELAYED:
+					sfx.play(&"warn_delay")
+				Stage.Kind.TWIN:
+					sfx.play(&"warn_twin")
+				_:
+					sfx.play(_lane_warning(record.follow_up_lane))
 		CombatState.Phase.VENT:
 			sfx.play(&"vent")

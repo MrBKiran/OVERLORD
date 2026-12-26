@@ -5,6 +5,7 @@ extends RefCounted
 
 var _steps: Array[int] = []
 var _fire: bool = false
+var _lance: bool = false
 
 
 func handle(event: InputEvent) -> void:
@@ -14,6 +15,8 @@ func handle(event: InputEvent) -> void:
 		_steps.append(1)
 	elif event.is_action_pressed(&"fire"):
 		_fire = true
+	elif event.is_action_pressed(&"lance"):
+		_lance = true
 
 
 func take_steps() -> Array[int]:
@@ -28,7 +31,14 @@ func take_fire() -> bool:
 	return fire
 
 
+func take_lance() -> bool:
+	var lance: bool = _lance
+	_lance = false
+	return lance
+
+
 ## Drop anything pressed while the fight was not running.
 func clear() -> void:
 	_steps.clear()
 	_fire = false
+	_lance = false

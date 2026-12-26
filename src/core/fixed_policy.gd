@@ -12,7 +12,9 @@ func reset() -> void:
 	pass
 
 
-## `exchange_index` starts at 0. Returns {"lane": -1|0|1, "reason": String}.
+## `exchange_index` counts committed lanes, starting at 0. Returns
+## {"lane": -1|0|1, "reason": String, "forced": bool}, plus "expects" when the
+## policy has learned a side.
 func choose(exchange_index: int) -> Dictionary:
 	var step: int = exchange_index % CYCLE.size()
 	return {

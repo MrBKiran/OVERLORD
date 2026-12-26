@@ -1,46 +1,47 @@
 # OVERLORD: project state
 
-## Latest session: 2026-12-27 (IST), Milestone 2
+## Latest session: 2026-12-27 (IST), adaptive rematch and overhaul
 
 - **Branch:** `claude/project-thread-fefrph`
-- **Status:** M2 is built and passes its automated checks. M1 and M2 stay open
-  until the hands-on checklist in `README.md` is reported. The owner has played
-  the M1 build; no item-by-item results or feel notes yet.
+- **Why:** the owner found the M2 build ugly and not interesting.
+- **Status:** M3 and most of M4 are built and pass their automated checks. Nothing
+  has been played by a person yet, so no milestone is closed.
 - **Engine:** Godot 4.8 stable, standard build, Compatibility renderer, 60 ticks/s.
 
 ### Changed
 
-- New: `src/core/habit_profile.gd`, `src/save/`, `tests/scripted_players.gd`,
-  `tests/report.gd`, `docs/baseline-fixed.md`.
-- Changed: `src/game.gd`, `src/view/hud_view.gd`, `tests/run.gd`, `project.godot`
-  (version 0.2.0 and keys for slots, watching, erase and title).
-- Combat rules, timings and the attack pattern are unchanged.
+- Adaptive, Observe and Fixed modes with a post-fight explanation.
+- Three battles with four follow-up types, the Lance, Nerve, baiting, a second
+  shell, campaign progress and an ending.
+- All new art (Blender renders), animation, effects, interface, sound and music.
+- New: `src/core/stage.gd`, `strike.gd`, `src/view/art.gd`, `glow.gd`,
+  `assets/`, `tools/art/`, `tests/bot.gd`, `docs/balance.md`.
+- Rules, views, HUD, game loop and tests were largely rewritten. Version 0.4.0.
 
-### Verified in the cloud (Linux machine, Godot 4.8 from nixpkgs, no GPU)
+### Verified in the cloud (Linux, Godot 4.8 from nixpkgs, no GPU)
 
-- `godot --headless --path . --script res://tests/run.gd`: `PASS 37 tests, 707 checks`.
-- Scripted baseline recorded in `docs/baseline-fixed.md`.
-- Title, results, erase prompt and pause screens inspected as software-rendered
-  screenshots.
-
-### Last verified on the target PC (Milestone 1 build)
-
-- Windows, RTX 5050, official Godot 4.8: import clean, 22 tests passed, game launched.
+- `tests/run.gd`: `PASS 60 tests, 6827 checks`.
+- A 0.25 s reaction player wins all three battles with either weapon without a
+  hit. Times: battle 1 22 to 28 s, battle 2 31 to 43 s, battle 3 50 to 65 s.
+- Title, fight moments, pause, results, ending and defeat inspected as
+  software-rendered screenshots.
 
 ### Not verified
 
-- Milestone 2 on Windows, including where the save files land.
-- Feel, sound, readability, difficulty, window resizing and Alt-Tab by hand.
+- This build on Windows, including frame rate on the RTX 5050.
+- Feel, sound, music, readability and difficulty by hand.
 - Identical hit ticks at different frame rates, and a standalone export.
 
 ### Decisions made
 
-- Watching is on by default, because it changes nothing about the fight.
-- There are three save slots. Each remembers whether watching is on.
-- The history already keeps the halved ("faded") counts M3 needs, so M3 does not
-  have to convert saves.
-- Erasing also deletes the slot's backup, so erased history cannot come back.
-- The developer replay with input traces from the design brief was not built.
+- The kind of each follow-up is scripted per battle; only its lanes are chosen by
+  the fixed pattern or the learned odds.
+- Baiting lengthens the vent. It favours the player and exists only in Adaptive
+  mode, so it is the one way the two modes differ besides lane choice.
+- A short freeze on heavy hits pauses the whole clock, so timings are unchanged.
+  Reduced motion turns it off.
+- Progress is stored apart from the history, so Fixed mode still keeps it.
+  Erasing a slot removes both.
 
 ### Blockers
 
@@ -48,6 +49,5 @@ None.
 
 ### Next action
 
-Play a few fights on the target PC, check the three new items in the README
-checklist, and report anything wrong or anything that feels off. Then start M3
-(the adaptive rematch).
+Play the three battles on the target PC and report what still feels flat,
+unclear or unfair.

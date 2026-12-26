@@ -2,44 +2,32 @@
 
 A box is ticked only when its acceptance check has passed.
 
-## M1: first playable duel
+## M1 and M2: first duel, observing
 
-- [x] Three-lane arena, player, sentry and combat rules
-- [x] Fixed left, right, centre follow-up cycle with warnings
-- [x] Health, damage, shield, victory, defeat, pause, restart
-- [x] Automated tests for the combat rules and the main scene
+- [x] Arena, rules, pause, restart, save slots, dodge counting (automated tests)
 - [ ] Hands-on checklist in `README.md` passes on the target PC
-- [ ] Tune timings and health after observing real play (a clean win takes about
-      12 seconds of combat, which may be too short)
-
-## M2: observe before adapting
-
-- [x] Save slots and a versioned profile in `user://`, with damaged-save recovery
-- [x] Count one completed opening dodge per exchange; update once per finished fight
-- [x] Exclude cancelled fights and restarts
-- [x] Show raw dodge counts on the results screen
-- [x] Scripted players: always left, alternating, switching; record hit rates
-- [ ] Hands-on: counts match play and survive a restart of the game (Windows)
 
 ## M3: adaptive rematch
 
-- [ ] Fixed, Observe and Adaptive modes
-- [ ] Integrate the reference policy with a seeded random draw
-- [ ] No third identical sweep; decay; neutral below six dodges
-- [ ] Explain the boss's choices after the fight; reset learning
+- [x] Fixed, Observe and Adaptive modes
+- [x] Reference policy with a seeded draw; frozen at fight start
+- [x] No third identical sweep; decay; neutral below six dodges
+- [x] Post-fight explanation; erase learning
+- [ ] Hands-on: a player can feed it a habit and then bait it
 
 ## M4: complete game
 
-- [ ] Three linked sentry battles and an ending
-- [ ] Two weapons (quick pulse and charged shot), delayed pulse, armour phase
-- [ ] Training mode, progression, resume
-- [ ] Remappable input, gamepad, saved settings, separate volume controls,
+- [x] Three linked sentry battles and an ending
+- [x] Two weapons, delayed pulse, armour phase, progression and resume
+- [ ] Training mode
+- [ ] Remappable input, gamepad, saved settings, volume sliders,
       warning-duration setting
 - [ ] Playtest with people who do not know the controls
+- [ ] Tune battle length, health and Lance strength from real play
 
 ## M5: package and release
 
-- [ ] Seeded full-fight comparisons with learning on and off
+- [x] Seeded comparisons with learning on and off (`docs/balance.md`)
 - [ ] Replay comparison at different frame rates
 - [ ] Windows export, tested on a PC without Godot
 - [ ] Choose a licence, write version notes and known limitations

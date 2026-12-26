@@ -1,23 +1,29 @@
 # OVERLORD
 
 An original, offline 2D boss fight made with Godot. A sentry guards the last lift
-out of a failing reactor. Read its wind-up, change lanes, and fire while its
-armour vents.
+out of a failing reactor. It remembers which way you dodge, and covers that side
+in the rematch. Feed it a habit, then break it.
 
-The finished game will have a boss that learns your dodge habits between fights.
-**This build (Milestone 2) watches but does not adapt yet.** It records which way
-you dodge the opening strike and shows you the counts. The sentry still follows
-a fixed, readable pattern.
+![Title screen](docs/title.jpg)
+![A delayed pulse and a quick sweep](docs/delayed.jpg)
+![The Lance hitting the core](docs/lance.jpg)
 
-![Left sweep warning](docs/sweep.png)
-![Core exposed](docs/vent.png)
+## What is in it
+
+- **Three battles**, each with its own sentry and hall. Win one to open the next.
+- **Two weapons:** a quick pulse, and a charged Lance that hits harder but is
+  lost if you move while charging it.
+- **Risk and reward:** dodge at the last moment, or bait the sentry, to earn
+  Nerve. Each point makes your next Lance stronger.
+- **A sentry that learns** from your finished fights, shows what it expects, and
+  explains its choices afterwards. Learning can be turned off or erased.
 
 ## What you need
 
 - **Godot 4.8 stable**, the standard build (not .NET). Download it from
   <https://godotengine.org/download/windows/>. It is a single `.exe` inside a ZIP
   and needs no installer.
-- Nothing else. No plugins, no downloaded art or audio, no internet connection.
+- Nothing else. No plugins and no internet connection.
 
 The project uses the Compatibility renderer (OpenGL) and a fixed 60 ticks per
 second.
@@ -32,7 +38,7 @@ these from this folder.
 
 ```powershell
 $godot = "C:\Tools\Godot\Godot_v4.8-stable_win64_console.exe"
-& $godot --headless --path . --import    # once, after unzipping or cloning
+& $godot --headless --path . --import    # once, after unzipping, cloning or updating
 & $godot --path .                        # play
 ```
 
@@ -42,55 +48,93 @@ Main scene: `res://scenes/main.tscn`.
 
 | Key | Action |
 | --- | --- |
-| A or Left Arrow | Dodge one lane left |
-| D or Right Arrow | Dodge one lane right |
-| Space | Start the fight, or fire a pulse |
-| Enter | Start the fight |
+| A / D or Left / Right | Dodge one lane (title screen: choose the battle) |
+| Space | Fire a pulse |
+| W or Up | Charge the Lance |
+| Enter | Start the fight, or go on to the next battle |
 | Esc | Pause and resume |
 | R | Restart (while paused, or after a fight ends) |
 | T | Back to the title screen (while paused, or after a fight ends) |
 | 1, 2, 3 | Choose a save slot (title screen) |
-| O | Sentry watching on or off (title screen) |
-| Backspace or Delete, twice | Erase the chosen slot's history (title screen) |
-| M | Sound on or off |
-| V | Reduced motion (no shake, fewer particles, steadier visuals) |
+| O | Sentry mode: Adaptive, Observe, Fixed (title screen) |
+| Backspace or Delete, twice | Erase the chosen slot (title screen) |
+| M / B | All sound / music on or off |
+| V | Reduced motion (no shake or hit pause, fewer particles) |
 | Q | Quit (title, pause or result screen) |
 
-The M and V settings are not saved yet.
-
-## What the sentry remembers
-
-With watching on, each **finished** fight (won or lost) adds one line of counts
-to the save slot: how many times you opened left, right, or did not move.
-
-- Only the first move out of the centre during the *Centre strike* warning
-  counts, at most once per exchange. Later moves are ignored.
-- A fight you restart, leave or quit is not recorded at all.
-- The history is used for nothing but the numbers on screen. It does not change
-  any attack, timing or damage.
-
-Saves are in `%APPDATA%\Godot\app_userdata\OVERLORD\profiles\` on Windows,
-one `slot_N.json` per slot plus a backup of the previous one. A damaged save is
-renamed to `*.damaged-N` and kept, and the backup is used if it is good. A save
-written by a newer version of the game is left untouched.
+The M, B and V settings are not saved yet.
 
 ## How a fight works
 
 Each exchange has four steps:
 
-1. **Ready** (0.75 s, 1.5 s for the first). You reset to the centre lane.
-2. **Centre strike** (0.7 s warning). Leave the centre lane.
-3. **Follow-up** (0.6 s warning): *left sweep*, then *right sweep*, then
-   *centre pulse*, repeating. Get out of the marked lane.
-4. **Vent** (0.9 s). The core is exposed. Fire.
+1. **Ready** (0.5 s, 1.5 s for the first). You reset to the centre lane.
+2. **Centre strike** (0.7 s warning). Leave the centre lane. Which way you go is
+   the only thing the sentry learns from.
+3. **Follow-up.** Get clear of what is marked:
 
-You have 5 health. The sentry has 12. A pulse does 1 damage and recharges in
-0.3 s, so one vent fits up to three hits. A pulse fired at closed armour does
-nothing and still has to recharge.
+   | Attack | From battle | What happens | Warning |
+   | --- | --- | --- | --- |
+   | Sweep / centre pulse | 1 | One lane | 0.6 s |
+   | Double sweep | 2 | One lane, then another | 0.6 s each |
+   | Delayed pulse | 2 | A lane is marked with a clock; a quick sweep lands first | 1.4 s and 0.6 s |
+   | Twin rails | 3 | Two lanes at once, one is safe | 0.73 s |
 
-Warnings use an outline, moving stripes, a front that reaches you at the moment
-of impact, a symbol, a written call-out and a sound, so colour is never the only
-cue.
+4. **Vent** (0.9 s). The core is exposed. Strike back.
+
+| Battle | Sentry | Sentry health | Attacks |
+| --- | --- | --- | --- |
+| 1 | Gatekeeper | 30 | Sweeps |
+| 2 | Warden | 40 | Sweeps, delayed pulses, double sweeps |
+| 3 | Overlord | 48, plus a shell of 14 at half health | All four |
+
+You have 5 health. The order of attack types is fixed for each battle and does
+not depend on you.
+
+**Weapons.** A pulse does 1 damage and recharges in 0.3 s. The Lance takes 0.5 s
+to charge and does 4 damage. A shot that lands on closed armour does nothing. You
+can start a charge just before the vent opens. Every battle can be won with
+either weapon.
+
+**Nerve** (up to 3). Leave a marked lane in the last quarter second before it
+lands, or bait the sentry. Each point adds 2 damage to the next Lance that lands.
+
+**Baiting.** If the sentry expects you to open one way, sweeps that side, and you
+opened the other way, the vent lasts half a second longer and you gain Nerve.
+This only happens in Adaptive mode.
+
+Warnings use an outline, a pattern, a front that reaches you at the moment of
+impact, a symbol, a written call-out and a sound, so colour is never the only
+cue. Delayed pulses also show a countdown.
+
+## What the sentry learns
+
+In Adaptive mode (the default) each **finished** fight adds how many times you
+opened left, right, or did not move. Older fights count for half each time. At
+the start of a fight a copy of those two faded numbers sets the odds of its
+sweeps:
+
+- With fewer than six recent dodges the odds are even: 30% left, 30% right,
+  40% centre.
+- Otherwise it leans toward your habit, at most to 50% and never below 10%.
+- It never sweeps the same side three times in a row.
+
+**Observe** records but plays a fixed left, right, centre pattern. **Fixed**
+records nothing. Campaign progress is saved in every mode.
+
+Saves are in `%APPDATA%\Godot\app_userdata\OVERLORD\profiles\` on Windows. Each
+slot has a history file, a backup of the previous one, and a progress file. A
+damaged history is renamed to `*.damaged-N` and kept. A save written by a newer
+version of the game is left untouched.
+
+## Fairness rules built into the code
+
+- Every follow-up lane is chosen and logged during *Ready*, before the game
+  accepts your opening dodge.
+- The policy gets the two faded counts when the fight starts and nothing after.
+  It cannot see keys, your position or this fight's dodges.
+- Learning changes which lane is swept. It never changes damage or shortens a
+  warning. Baiting can only lengthen your opening.
 
 ## Test it
 
@@ -99,13 +143,13 @@ cue.
 & $godot --headless --path . --script res://tests/run.gd
 ```
 
-Expected last line: `PASS  37 tests, 707 checks`. The exit code is 1 if anything
-fails. The tests cover the combat rules, the history and save files, and drive
-the real main scene with key events. They save only under
-`user://test_profiles`, never over your history.
+Expected last line: `PASS  60 tests`, followed by the number of checks. The exit
+code is 1 if anything fails. The tests cover the combat rules, both weapons on
+all three battles, the learning, the save files, and the real main scene driven
+by key events. They save only under `user://test_profiles`.
 
-To see how the fixed pattern treats three scripted habits
-([results](docs/baseline-fixed.md)):
+[The balance report](docs/balance.md) shows how the sentry treats scripted
+habits:
 
 ```powershell
 & $godot --headless --path . --script res://tests/report.gd
@@ -115,18 +159,15 @@ To see how the fixed pattern treats three scripted habits
 
 Automated tests cannot judge feel. Please check these on your PC:
 
-- [ ] Dodging feels immediate with both A/D and the arrow keys.
-- [ ] Holding a key down moves you only one lane.
-- [ ] You can tell which lane is threatened before it strikes, every time.
-- [ ] Each sound is audible and the warnings are distinct (headphones help).
-- [ ] Esc freezes the fight mid-warning, and resuming continues from there.
-- [ ] Alt-Tab pauses the game.
-- [ ] You can lose, press R, and win without reopening the game.
-- [ ] Reduced motion (V) stops the shake and stays readable.
-- [ ] The window resizes with black bars and nothing gets cut off.
-- [ ] After a fight, the dodge counts match what you actually did.
-- [ ] The counts are still there after closing and reopening the game.
-- [ ] Slots are separate, and pressing Backspace twice empties only one.
+- [ ] Dodging feels immediate, and holding a key moves you only one lane.
+- [ ] You can tell what is threatened before it strikes, every time.
+- [ ] The delayed pulse and the twin rails read clearly the first time you meet them.
+- [ ] The Lance feels worth the risk next to the pulse.
+- [ ] Sounds are distinct, and the music is not tiring.
+- [ ] Battle length and difficulty feel right for each of the three.
+- [ ] Esc and Alt-Tab pause, and resuming continues from there.
+- [ ] Reduced motion (V) stays readable.
+- [ ] After a fight, the dodge counts match what you did and survive a restart.
 
 ## Layout
 
@@ -134,29 +175,34 @@ Automated tests cannot judge feel. Please check these on your PC:
 scenes/main.tscn          the one scene
 src/game.gd               connects input, rules, views and sound
 src/core/                 deterministic combat rules (no nodes, no rendering)
-  combat_config.gd        every timing and health value
-  combat_state.gd         phases, movement, weapon, damage, win and loss
-  fixed_policy.gd         chooses the follow-up lane
-  exchange_record.gd      what happened in each exchange (memory only)
-  combat_event.gd         what the views react to
+  combat_config.gd        timing, weapon and health values
+  stage.gd                the three battles
+  combat_state.gd         phases, movement, weapons, damage, win and loss
+  fixed_policy.gd         the non-learning lane pattern
+  adaptive_policy.gd      learned odds and the seeded draw
   habit_profile.gd        dodge counts across fights
-src/save/                 save slots, recovery, the current history
+src/save/                 save slots, recovery, progress
 src/input/                key presses to commands
-src/view/                 arena, sentry, player, effects, HUD
-src/audio/sfx.gd          sounds synthesised at start-up
-tests/run.gd              headless tests
-tests/scripted_players.gd repeatable habits
-tests/report.gd           prints the fixed-pattern baseline
+src/view/                 hall, sentry, player, effects, interface
+src/audio/sfx.gd          effects and layered music
+assets/                   rendered art, sound and fonts
+tools/art/                the scripts that make the art and sound
+tests/                    headless tests, scripted players, report
 ```
 
-## Fairness rules built into the code
+## Remaking the art and sound
 
-- The follow-up lane is chosen and logged during *Ready*, before the game accepts
-  your opening dodge.
-- The policy is given only the exchange number. It cannot see keys, your position
-  or your saved history, and it cannot change damage or timing.
+The pictures are renders of models built in code, and the sounds are synthesised.
+You only need these tools to change them.
+
+```powershell
+blender -b --python tools/art/render.py -- sentry1   # bg1-3, sentry1-3, player
+python tools/art/make_audio.py                        # needs numpy
+```
 
 ## Credits and licence
 
-All code, art and sound here were made for this project. Text uses the font built
-into Godot. A licence for this repository has not been chosen yet.
+The art, sound, music and code were made for this project. The fonts are
+[Orbitron](https://github.com/theleagueof/orbitron) and Rajdhani (Indian Type
+Foundry), both under the SIL Open Font License; see `assets/fonts/OFL.txt`. A
+licence for this repository has not been chosen yet.

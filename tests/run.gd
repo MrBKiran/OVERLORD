@@ -15,6 +15,8 @@ const History = preload("res://src/save/history.gd")
 const AdaptivePolicy = preload("res://src/core/adaptive_policy.gd")
 const PatternPolicy = preload("res://src/core/pattern_policy.gd")
 const ScriptedPlayers = preload("res://tests/scripted_players.gd")
+const Bot = preload("res://tests/bot.gd")
+const Stage = preload("res://src/core/stage.gd")
 
 ## Every save made by a test goes under here, never into the player's folder.
 const TEST_SAVES := "user://test_profiles"
@@ -99,6 +101,18 @@ func _run() -> void:
 		test_modes_pick_the_boss,
 		test_version_1_save_is_upgraded,
 		test_learning_follows_and_recovers,
+		test_every_stage_is_winnable_with_either_weapon,
+		test_every_pattern_leaves_a_safe_way_out,
+		test_patterns_do_not_depend_on_the_player,
+		test_delayed_pulse_blows_after_the_second_lane,
+		test_twin_rails_leave_one_lane,
+		test_lance_needs_a_full_charge,
+		test_moving_cancels_the_charge,
+		test_late_dodges_earn_nerve,
+		test_nerve_powers_the_lance,
+		test_baiting_the_learned_side,
+		test_shell_closes_at_half_health,
+		test_progress_unlocks_and_erases,
 	]
 	var real_saves: Dictionary = snapshot(REAL_SAVES)
 	for test: Callable in rules:
@@ -107,7 +121,8 @@ func _run() -> void:
 
 	var scenes: Array[Callable] = [
 		test_scene_pause_and_restart, test_scene_play_to_the_end,
-		test_scene_records_only_finished_fights, test_scene_title_menu, test_scene_adaptive_rematch]
+		test_scene_records_only_finished_fights, test_scene_title_menu, test_scene_adaptive_rematch,
+		test_scene_next_battle_and_lance]
 	for test: Callable in scenes:
 		_test = test.get_method()
 		await test.call()
@@ -152,12 +167,7 @@ func idle(state: CombatState, ticks: int) -> void:
 
 ## Plays well: leaves every threatened lane and fires only at an open core.
 func bot_commands(state: CombatState) -> Array:
-	var steps: Array[int] = []
-	var threat: Variant = state.threatened_lane()
-	if threat != null and threat == state.player_lane and state.move_lock == 0:
-		steps.append(-1 if state.player_lane >= 0 else 1)
-	var fire: bool = state.phase == Phase.VENT and state.shot_cooldown == 0
-	return [steps, fire]
+	return [Bot.dodge(state, 0), Bot.pulse(state, 0)]
 
 
 func play_bot(state: CombatState, limit: int = 20000) -> void:
@@ -292,7 +302,7 @@ func test_shielded_shots_do_no_damage() -> void:
 	while state.phase != Phase.VENT or state.phase_tick != 0:
 		state.step([], true)
 		if state.phase != Phase.VENT:
-			check(state.boss_health == 12, "shield holds in phase %d" % state.phase)
+			check(state.boss_health == state.stage.boss_health, "shield holds in phase %d" % state.phase)
 	check(state.shots_shielded > 0 and state.shots_landed == 0, "shots were counted as shielded")
 
 
@@ -302,7 +312,7 @@ func test_vent_shots_respect_cooldown() -> void:
 	while state.phase == Phase.VENT:
 		state.step([], true)
 	check(state.shots_landed == 3, "54 tick vent fits three shots, got %d" % state.shots_landed)
-	check(state.boss_health == 9, "one damage per hit")
+	check(state.boss_health == state.stage.boss_health - 3, "one damage per hit")
 
 
 func test_early_press_is_buffered() -> void:
@@ -328,7 +338,7 @@ func test_skilled_bot_wins_untouched() -> void:
 	play_bot(state)
 	check(state.outcome == Outcome.VICTORY, "bot wins")
 	check(state.boss_health == 0 and state.player_health == 5, "without taking damage")
-	check(state.records.size() == 4, "in four exchanges, got %d" % state.records.size())
+	check(state.records.size() == 10, "in ten exchanges of pulses, got %d" % state.records.size())
 
 
 func test_idle_player_loses() -> void:
@@ -341,8 +351,7 @@ func test_idle_player_loses() -> void:
 func test_a_quarter_second_reaction_is_enough() -> void:
 	var state := CombatState.new()
 	while not state.is_over() and state.tick < 20000:
-		var commands: Array = bot_commands(state) if state.phase_tick >= 15 else [[] as Array[int], false]
-		state.step(commands[0], commands[1])
+		state.step(Bot.dodge(state, 15), Bot.pulse(state, 15))
 	check(state.outcome == Outcome.VICTORY and state.hits_taken == 0,
 		"outcome %d with %d hits" % [state.outcome, state.hits_taken])
 
@@ -373,7 +382,7 @@ func test_restart_clears_everything() -> void:
 	state.restart()
 	check(state.fight_id == first_fight + 1, "new fight id")
 	check(state.tick == 0 and state.phase == Phase.READY and state.phase_tick == 0, "timers cleared")
-	check(state.player_health == 5 and state.boss_health == 12, "health restored")
+	check(state.player_health == 5 and state.boss_health == state.stage.boss_health, "health restored")
 	check(state.player_lane == 0 and state.move_lock == 0 and state.shot_cooldown == 0, "movement and weapon cleared")
 	check(state.records.size() == 1 and state.current_record().opening_dodge == 0, "observations cleared")
 	check(state.hits_taken == 0 and state.shots_landed == 0 and state.shots_shielded == 0, "stats cleared")
@@ -490,7 +499,7 @@ func test_unfinished_fights_are_not_recorded() -> void:
 	play_bot(state)
 	history.record_fight(state)
 	check(history.profile.fights == 1, "the finished retry counts")
-	check(history.profile.total_right == 0 and history.profile.total_left == 4,
+	check(history.profile.total_right == 0 and history.profile.total_left == state.records.size(),
 		"and carries nothing from the abandoned one")
 
 
@@ -515,7 +524,10 @@ func test_watching_off_records_nothing() -> void:
 	play_bot(state)
 	history.record_fight(state)
 	check(history.profile.fights == 0 and not history.last_recorded, "nothing counted")
-	check(snapshot(folder) == before, "nothing written")
+	var after: Dictionary = snapshot(folder)
+	after.erase("slot_1.progress.json")
+	check(after == before, "no history written")
+	check(new_history(folder).unlocked == 2, "but the campaign still advances")
 	check(not new_history(folder).is_watching(), "the choice is remembered")
 
 
@@ -806,6 +818,199 @@ func test_learning_follows_and_recovers() -> void:
 			"%s: a quick player is never forced to take a hit" % ScriptedPlayers.NAMES[style])
 
 
+# --- the battles and the two weapons ------------------------------------------
+
+## Fights one battle with one weapon, reacting `reaction` ticks after each cue.
+func fight(stage: int, use_lance: bool, reaction: int = 15, policy: FixedPolicy = null) -> CombatState:
+	var state := CombatState.new(null, policy, stage)
+	while not state.is_over() and state.tick < 30000:
+		var lance: bool = use_lance and Bot.lance(state, reaction)
+		var fire: bool = not use_lance and Bot.pulse(state, reaction)
+		state.step(Bot.dodge(state, reaction), fire, lance)
+	return state
+
+
+func test_every_stage_is_winnable_with_either_weapon() -> void:
+	for stage: int in [1, 2, 3]:
+		for use_lance: bool in [false, true]:
+			var state: CombatState = fight(stage, use_lance)
+			check(state.outcome == Outcome.VICTORY and state.hits_taken == 0,
+				"battle %d, %s: outcome %d, %d hits" % [stage, "lance" if use_lance else "pulse",
+				state.outcome, state.hits_taken])
+			print("      battle %d with %s: %d exchanges, %.0f s" % [stage, "lance" if use_lance else "pulse",
+				state.records.size(), state.tick / 60.0])
+
+
+## A quarter-second player is never hit, whatever the boss draws.
+func test_every_pattern_leaves_a_safe_way_out() -> void:
+	var hits: int = 0
+	var seen_kinds: Dictionary = {}
+	for stage: int in [1, 2, 3]:
+		for seed_number: int in 60:
+			var counts: Vector2 = [Vector2(20, 0), Vector2(0, 20), Vector2.ZERO][seed_number % 3]
+			var state: CombatState = fight(stage, false, 15, AdaptivePolicy.new(counts, seed_number))
+			hits += state.hits_taken
+			for record: CombatState.ExchangeRecord in state.records:
+				seen_kinds[record.kind] = true
+	check(hits == 0, "%d hits were unavoidable" % hits)
+	check(seen_kinds.size() == 4, "all four kinds were played")
+
+
+func test_patterns_do_not_depend_on_the_player() -> void:
+	var kinds: Array[Array] = []
+	for use_lance: bool in [false, true]:
+		var state: CombatState = fight(3, use_lance)
+		kinds.append([])
+		for record: CombatState.ExchangeRecord in state.records.slice(0, 3):
+			kinds.back().append([record.kind, record.follow_up_lanes])
+	check(kinds[0] == kinds[1], "%s vs %s" % [kinds[0], kinds[1]])
+
+
+## Steps to the start of the first follow-up of the wanted kind.
+func to_follow_up(stage: int, kind: int) -> CombatState:
+	var state := CombatState.new(null, null, stage)
+	while not (state.phase == Phase.FOLLOW_UP and state.phase_tick == 0 and state.current_record().kind == kind) \
+			and not state.is_over() and state.tick < 20000:
+		state.step(Bot.dodge(state, 0))
+	return state
+
+
+func test_delayed_pulse_blows_after_the_second_lane() -> void:
+	var state: CombatState = to_follow_up(2, Stage.Kind.DELAYED)
+	var lanes: Array[int] = state.current_record().follow_up_lanes
+	check(state.threatened_lanes() == ([lanes[0]] as Array[int]), "only the marked lane at first")
+	var landed: Array[int] = []
+	while state.phase == Phase.FOLLOW_UP:
+		for event: CombatEvent in state.step():
+			if event.kind == CombatEvent.Kind.STRIKE:
+				landed.append(event.lane)
+	check(landed == ([lanes[1], lanes[0]] as Array[int]), "second lane lands first: %s" % [landed])
+
+
+func test_twin_rails_leave_one_lane() -> void:
+	var state: CombatState = to_follow_up(3, Stage.Kind.TWIN)
+	var lanes: Array[int] = state.threatened_lanes()
+	check(lanes.size() == 2 and lanes[0] != lanes[1], "two lanes marked: %s" % [lanes])
+	check(state.phase_length >= 40, "with time for two steps")
+
+
+func test_lance_needs_a_full_charge() -> void:
+	var state := CombatState.new()
+	advance_to(state, Phase.VENT)
+	state.step([], false, true)
+	idle(state, state.config.lance_charge_ticks - 2)
+	check(state.boss_health == 30, "nothing until the charge is full")
+	state.step()
+	check(state.boss_health == 26 and not state.charging, "then four damage")
+
+	state = CombatState.new()
+	advance_to(state, Phase.OPENING)
+	state.step([], false, true)
+	idle(state, state.config.lance_charge_ticks)
+	check(state.shots_shielded == 1 and state.boss_health == 30, "a lance into armour is wasted")
+
+
+func test_moving_cancels_the_charge() -> void:
+	var state := CombatState.new()
+	advance_to(state, Phase.VENT)
+	state.step([], false, true)
+	idle(state, 10)
+	var kinds: Array[int] = []
+	for event: CombatEvent in state.step([1]):
+		kinds.append(event.kind)
+	check(CombatEvent.Kind.CHARGE_CANCELLED in kinds and not state.charging, "a step drops the charge")
+	idle(state, 30)
+	check(state.boss_health == 30, "and nothing fires")
+
+
+func test_late_dodges_earn_nerve() -> void:
+	for late: bool in [false, true]:
+		var state := CombatState.new()
+		advance_to(state, Phase.OPENING)
+		idle(state, state.config.opening_ticks - (6 if late else 30))
+		state.step([1])
+		advance_to(state, Phase.FOLLOW_UP)
+		check(state.nerve == (1 if late else 0), "%s dodge gave %d" % ["late" if late else "early", state.nerve])
+
+	var still := CombatState.new()
+	advance_to(still, Phase.OPENING)
+	idle(still, still.config.opening_ticks - 13)
+	still.step([1])
+	idle(still, still.config.move_ticks)
+	still.step([-1])
+	advance_to(still, Phase.VENT)
+	check(still.nerve == 0 and still.hits_taken >= 1, "no Nerve for leaving and coming back")
+
+
+func test_nerve_powers_the_lance() -> void:
+	var state := CombatState.new()
+	advance_to(state, Phase.VENT)
+	state.nerve = 3
+	state.step([], false, true)
+	idle(state, state.config.lance_charge_ticks)
+	check(state.boss_health == 20, "4 plus 3 times 2, got %d" % (30 - state.boss_health))
+	check(state.nerve == 0, "spent")
+
+
+func test_baiting_the_learned_side() -> void:
+	for case: Array in [[1, true], [-1, false]]:
+		var baited: int = 0
+		var vents: Array[int] = []
+		for seed_number: int in 40:
+			var state := CombatState.new(null, AdaptivePolicy.new(Vector2(20, 0), seed_number))
+			advance_to(state, Phase.OPENING)
+			state.step([case[0]])
+			advance_to(state, Phase.FOLLOW_UP)
+			while state.phase == Phase.FOLLOW_UP and not state.is_over():
+				state.step(Bot.dodge(state, 15))
+			if state.current_record().baited:
+				baited += 1
+				vents.append(state.phase_length)
+				check(state.current_record().follow_up_lane == -1 and state.nerve >= 1, "covered left, gave Nerve")
+		check((baited > 0) == case[1], "opening %d baited %d times" % [case[0], baited])
+		for length: int in vents:
+			check(length == 84, "longer vent")
+	var plain := CombatState.new()
+	advance_to(plain, Phase.OPENING)
+	plain.step([1])
+	advance_to(plain, Phase.VENT)
+	check(not plain.current_record().baited and plain.phase_length == 54, "the fixed pattern cannot be baited")
+
+
+func test_shell_closes_at_half_health() -> void:
+	var state := CombatState.new(null, null, 3)
+	var closed: int = 0
+	var broken: int = 0
+	var lowest_while_shelled: int = 999
+	while not state.is_over() and state.tick < 30000:
+		for event: CombatEvent in state.step(Bot.dodge(state, 15), Bot.pulse(state, 15)):
+			closed += int(event.kind == CombatEvent.Kind.SHELL_CLOSED)
+			broken += int(event.kind == CombatEvent.Kind.SHELL_BROKEN)
+		if state.shell_health > 0:
+			lowest_while_shelled = mini(lowest_while_shelled, state.boss_health)
+	check(closed == 1 and broken == 1, "closed %d, broken %d" % [closed, broken])
+	check(lowest_while_shelled == 24, "the core is safe behind the shell")
+	check(state.outcome == Outcome.VICTORY, "and can still be beaten")
+
+
+func test_progress_unlocks_and_erases() -> void:
+	var folder: String = fresh_folder("progress")
+	var history: History = new_history(folder)
+	check(history.unlocked == 1 and history.battle == 1, "a new slot starts at battle 1")
+	history.select_battle(3)
+	check(history.battle == 1, "locked battles cannot be chosen")
+	history.record_fight(fight(1, false))
+	check(history.unlocked == 2, "winning opens the next")
+	var lost := CombatState.new(null, null, 2)
+	idle(lost, 4000)
+	history.record_fight(lost)
+	check(history.unlocked == 2, "losing does not")
+	history = new_history(folder)
+	check(history.unlocked == 2 and history.battle == 2, "progress is saved")
+	history.erase()
+	check(new_history(folder).unlocked == 1, "erasing the slot clears it")
+
+
 # --- the real main scene, driven by key events -------------------------------
 
 func key_event(key: Key, pressed: bool = true) -> InputEventKey:
@@ -836,6 +1041,7 @@ func open_scene(folder: String = "") -> Node:
 ## Lets the audio thread release its sounds, so nothing is reported as leaked.
 func close_scene(game: Node) -> void:
 	(game.get_node("Sfx") as Sfx).stop_all()
+	(game.get_node("Sfx") as Sfx).stop_music()
 	await frames(2)
 	OS.delay_msec(100)
 	await frames(2)
@@ -896,11 +1102,11 @@ func test_scene_play_to_the_end() -> void:
 		await physics_frame
 		guard += 1
 	check(state.outcome == Outcome.VICTORY, "keyboard bot can win in the real scene")
-	await frames(HudView.RESULT_DELAY_TICKS + 5)
+	await frames(HudView.VICTORY_DELAY_TICKS + 30)
 	check((game.get_node("Hud") as HudView).results_visible(), "results screen appears")
 
 	press(KEY_R)
-	check(state.outcome == Outcome.NONE and state.boss_health == 12, "R rematches")
+	check(state.outcome == Outcome.NONE and state.boss_health == 30, "R rematches")
 	while not state.is_over() and guard < 9000:
 		await physics_frame
 		guard += 1
@@ -932,7 +1138,7 @@ func test_scene_records_only_finished_fights() -> void:
 	while not state.is_over() and guard < 4000:
 		await physics_frame
 		guard += 1
-	await frames(HudView.RESULT_DELAY_TICKS + 60)
+	await frames(HudView.VICTORY_DELAY_TICKS + 60)
 	check(history.profile.fights == 1 and history.last_recorded, "one finished fight, one record")
 	check(history.profile.total_none == state.records.size(), "its openings were all 'no move'")
 	press(KEY_T)
@@ -996,7 +1202,7 @@ func test_scene_adaptive_rematch() -> void:
 			press(KEY_SPACE)
 		await physics_frame
 		guard += 1
-	await frames(HudView.RESULT_DELAY_TICKS + 5)
+	await frames(HudView.VICTORY_DELAY_TICKS + 30)
 	check(history.profile.fights == 2, "the fight was added")
 
 	press(KEY_R)
@@ -1011,4 +1217,41 @@ func test_scene_adaptive_rematch() -> void:
 	press(KEY_ENTER)
 	check(not state.policy is AdaptivePolicy, "observe mode plays the fixed pattern")
 	check(state.current_record().follow_up_lane == -1, "starting on the left")
+	await close_scene(game)
+
+
+func test_scene_next_battle_and_lance() -> void:
+	var folder: String = fresh_folder("scene_campaign")
+	var game: Node = await open_scene(folder)
+	var state: CombatState = game.state
+	var history: History = game.history
+
+	# The whole fight runs with reduced motion, and the settings keys are used.
+	press(KEY_V)
+	press(KEY_B)
+	press(KEY_M)
+	check(game.reduced_motion and not (game.get_node("Sfx") as Sfx).music_on, "V and B take effect")
+	press(KEY_D)
+	check(history.battle == 1, "battle 2 is locked at first")
+	press(KEY_ENTER)
+	var guard: int = 0
+	while not state.is_over() and guard < 8000:
+		for direction: int in Bot.dodge(state, 0):
+			press(KEY_A if direction < 0 else KEY_D)
+		if Bot.lance(state, 0):
+			press(KEY_W)
+		await physics_frame
+		guard += 1
+	check(state.outcome == Outcome.VICTORY and state.lances_landed >= 3,
+		"W fires the Lance: %d landed" % state.lances_landed)
+	await frames(HudView.VICTORY_DELAY_TICKS + 30)
+	press(KEY_ENTER)
+	check(state.stage.number == 2 and state.outcome == Outcome.NONE and state.boss_health == 40,
+		"Enter goes on to the second battle")
+	press(KEY_ESCAPE)
+	press(KEY_T)
+	press(KEY_A)
+	check(history.battle == 1 and state.stage.number == 1, "A chooses the first battle again")
+	press(KEY_D)
+	check(history.battle == 2 and state.stage.number == 2, "D goes back to the second")
 	await close_scene(game)
