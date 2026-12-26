@@ -9,6 +9,14 @@ const FixedPolicy = preload("res://src/core/fixed_policy.gd")
 const InputAdapter = preload("res://src/input/input_adapter.gd")
 const HudView = preload("res://src/view/hud_view.gd")
 const Sfx = preload("res://src/audio/sfx.gd")
+const HabitProfile = preload("res://src/core/habit_profile.gd")
+const ProfileStore = preload("res://src/save/profile_store.gd")
+const History = preload("res://src/save/history.gd")
+const ScriptedPlayers = preload("res://tests/scripted_players.gd")
+
+## Every save made by a test goes under here, never into the player's folder.
+const TEST_SAVES := "user://test_profiles"
+const REAL_SAVES := "user://profiles"
 
 const Phase = CombatState.Phase
 const Outcome = CombatState.Outcome
@@ -67,16 +75,36 @@ func _run() -> void:
 		test_restart_clears_everything,
 		test_same_commands_give_same_fight,
 		test_key_repeat_is_ignored,
+		test_counts_one_opening_dodge_per_exchange,
+		test_only_opening_moves_are_counted,
+		test_unfinished_fights_are_not_recorded,
+		test_a_finished_fight_is_recorded_once,
+		test_watching_off_records_nothing,
+		test_save_round_trip_and_fading_counts,
+		test_slots_are_separate,
+		test_damaged_save_uses_the_backup,
+		test_damaged_save_without_backup_is_kept,
+		test_save_from_a_newer_version_is_untouched,
+		test_erase_removes_history_and_backup,
+		test_history_does_not_change_the_fixed_pattern,
+		test_scripted_players_baseline,
 	]
+	var real_saves: Dictionary = snapshot(REAL_SAVES)
 	for test: Callable in rules:
 		_test = test.get_method()
 		test.call()
 
-	for test: Callable in [test_scene_pause_and_restart, test_scene_play_to_the_end]:
+	var scenes: Array[Callable] = [
+		test_scene_pause_and_restart, test_scene_play_to_the_end,
+		test_scene_records_only_finished_fights, test_scene_title_menu]
+	for test: Callable in scenes:
 		_test = test.get_method()
 		await test.call()
 
-	var total: int = rules.size() + 2
+	_test = "test_real_saves_untouched"
+	check(snapshot(REAL_SAVES) == real_saves, "the tests changed the player's saves")
+
+	var total: int = rules.size() + scenes.size()
 	for message: String in _errors.messages:
 		_failures.append("engine error: " + message)
 	OS.remove_logger(_errors)
@@ -372,6 +400,231 @@ func test_key_repeat_is_ignored() -> void:
 	check(adapter.take_steps().is_empty() and not adapter.take_fire(), "commands are consumed once")
 
 
+# --- observing and saving ----------------------------------------------------
+
+## An empty folder for one test's saves.
+func fresh_folder(folder_name: String) -> String:
+	var folder: String = TEST_SAVES.path_join(folder_name)
+	DirAccess.make_dir_recursive_absolute(folder)
+	for file: String in DirAccess.get_files_at(folder):
+		DirAccess.remove_absolute(folder.path_join(file))
+	return folder
+
+
+## File name to contents, to see whether anything changed.
+func snapshot(folder: String) -> Dictionary:
+	var files: Dictionary = {}
+	if DirAccess.dir_exists_absolute(folder):
+		for file: String in DirAccess.get_files_at(folder):
+			files[file] = FileAccess.get_file_as_string(folder.path_join(file))
+	return files
+
+
+func write_file(path: String, text: String) -> void:
+	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(text)
+	file.close()
+
+
+func new_history(folder: String) -> History:
+	return History.new(ProfileStore.new(folder))
+
+
+## A profile that has seen one fight with these opening dodges.
+func seen(left: int, right: int, none: int = 0) -> HabitProfile:
+	var profile := HabitProfile.new()
+	profile.add_fight({"left": left, "right": right, "none": none})
+	return profile
+
+
+func test_counts_one_opening_dodge_per_exchange() -> void:
+	var state := CombatState.new()
+	advance_to(state, Phase.OPENING)
+	state.step([-1])
+	idle(state, state.config.move_ticks)
+	state.step([1])
+	idle(state, state.config.move_ticks)
+	state.step([1])
+	advance_to(state, Phase.VENT)
+	check(HabitProfile.count_dodges(state.records) == {"left": 1, "right": 0, "none": 0},
+		"got %s" % [HabitProfile.count_dodges(state.records)])
+	advance_to(state, Phase.OPENING)
+	check(HabitProfile.count_dodges(state.records).values() == [1, 0, 0],
+		"an opening still in progress is not counted")
+
+
+func test_only_opening_moves_are_counted() -> void:
+	var state := CombatState.new()
+	while not state.is_over():
+		var steps: Array[int] = []
+		if state.phase in [Phase.FOLLOW_UP, Phase.VENT] and state.phase_tick == 1:
+			steps.append(1 if state.player_lane <= 0 else -1)
+		state.step(steps)
+	var counts: Dictionary = HabitProfile.count_dodges(state.records)
+	check(counts["left"] == 0 and counts["right"] == 0, "follow-up and vent moves are ignored: %s" % [counts])
+	check(counts["none"] == state.records.size(), "standing still in the opening is 'no move'")
+
+
+func test_unfinished_fights_are_not_recorded() -> void:
+	var history: History = new_history(fresh_folder("unfinished"))
+	var state := CombatState.new()
+	advance_to(state, Phase.OPENING)
+	state.step([1])
+	advance_to(state, Phase.VENT)
+	history.record_fight(state)
+	state.restart()
+	history.record_fight(state)
+	check(history.profile.fights == 0 and history.profile.total_right == 0, "nothing from a cancelled fight")
+
+	play_bot(state)
+	history.record_fight(state)
+	check(history.profile.fights == 1, "the finished retry counts")
+	check(history.profile.total_right == 0 and history.profile.total_left == 4,
+		"and carries nothing from the abandoned one")
+
+
+func test_a_finished_fight_is_recorded_once() -> void:
+	var folder: String = fresh_folder("once")
+	var history: History = new_history(folder)
+	var state := CombatState.new()
+	idle(state, 3000)
+	history.record_fight(state)
+	history.record_fight(state)
+	check(history.profile.fights == 1 and history.last_recorded, "a loss counts, one time")
+	check(new_history(folder).profile.fights == 1, "and is on disk")
+
+
+func test_watching_off_records_nothing() -> void:
+	var folder: String = fresh_folder("off")
+	var history: History = new_history(folder)
+	history.toggle_watching()
+	var before: Dictionary = snapshot(folder)
+	var state := CombatState.new()
+	play_bot(state)
+	history.record_fight(state)
+	check(history.profile.fights == 0 and not history.last_recorded, "nothing counted")
+	check(snapshot(folder) == before, "nothing written")
+	check(not new_history(folder).is_watching(), "the choice is remembered")
+
+
+func test_save_round_trip_and_fading_counts() -> void:
+	var store := ProfileStore.new(fresh_folder("round_trip"))
+	var profile: HabitProfile = seen(8, 2, 1)
+	profile.add_fight({"left": 2, "right": 8, "none": 0})
+	check(profile.effective_left == 6.0 and profile.effective_right == 9.0, "old counts halve")
+	check(store.save_slot(1, profile) == OK, "saved")
+	var loaded: Dictionary = store.load_slot(1)
+	check(loaded["status"] == ProfileStore.Status.LOADED, "loads")
+	check((loaded["profile"] as HabitProfile).to_dict() == profile.to_dict(), "unchanged")
+
+
+func test_slots_are_separate() -> void:
+	var folder: String = fresh_folder("slots")
+	var history: History = new_history(folder)
+	var state := CombatState.new()
+	play_bot(state)
+	history.record_fight(state)
+	history.select_slot(2)
+	check(history.profile.fights == 0, "slot 2 starts empty")
+	history.select_slot(1)
+	check(history.profile.fights == 1, "slot 1 kept its fight")
+	history.select_slot(3)
+	check(new_history(folder).slot == 3, "the chosen slot is remembered")
+
+
+func test_damaged_save_uses_the_backup() -> void:
+	var folder: String = fresh_folder("backup")
+	var store := ProfileStore.new(folder)
+	store.save_slot(1, seen(3, 0))
+	store.save_slot(1, seen(5, 0))
+	write_file(store.path_for(1), "{ not json")
+	var history: History = new_history(folder)
+	check(history.profile.total_left == 3, "the previous good save is used")
+	check(history.notice.contains("Restored"), "the player is told")
+	check(FileAccess.get_file_as_string(store.path_for(1) + ".damaged-1") == "{ not json", "damaged copy kept")
+	check(new_history(folder).profile.total_left == 3 and new_history(folder).notice.is_empty(),
+		"the slot is healthy again")
+
+
+func test_damaged_save_without_backup_is_kept() -> void:
+	var bad: Array[String] = [
+		"",
+		"[1, 2]",
+		'{"version": 1, "mode": "observe", "fights": -1, "total": {}, "effective": {}}',
+		JSON.stringify(seen(1, 0).to_dict()).replace("observe", "cheat"),
+	]
+	for text: String in bad:
+		var folder: String = fresh_folder("damaged")
+		var store := ProfileStore.new(folder)
+		write_file(store.path_for(1), text)
+		var result: Dictionary = store.load_slot(1)
+		check(result["status"] == ProfileStore.Status.DAMAGED, "rejected: %s" % text)
+		check((result["profile"] as HabitProfile).fights == 0, "starts empty")
+		check(FileAccess.get_file_as_string(store.path_for(1) + ".damaged-1") == text, "old file kept")
+		check(store.save_slot(1, seen(1, 0)) == OK, "the slot can be used again")
+
+
+func test_save_from_a_newer_version_is_untouched() -> void:
+	var folder: String = fresh_folder("newer")
+	var path: String = ProfileStore.new(folder).path_for(1)
+	var newer: String = '{"version": 2, "something": "new"}'
+	write_file(path, newer)
+	var history: History = new_history(folder)
+	check(not history.writable and history.notice.contains("newer"), "read only, and says so")
+	var state := CombatState.new()
+	play_bot(state)
+	history.record_fight(state)
+	history.toggle_watching()
+	history.erase()
+	check(history.store.save_slot(1, seen(1, 1)) != OK, "the store refuses too")
+	check(FileAccess.get_file_as_string(path) == newer, "file is byte for byte the same")
+
+
+func test_erase_removes_history_and_backup() -> void:
+	var folder: String = fresh_folder("erase")
+	var store := ProfileStore.new(folder)
+	store.save_slot(1, seen(3, 1))
+	store.save_slot(1, seen(4, 2))
+	check(FileAccess.file_exists(store.backup_path_for(1)), "there is a backup to begin with")
+	var history: History = new_history(folder)
+	history.erase()
+	check(history.profile.fights == 0 and history.profile.effective_left == 0.0, "cleared in memory")
+	check(not FileAccess.file_exists(store.backup_path_for(1)), "backup removed")
+	check(new_history(folder).profile.total_left == 0, "cleared on disk")
+
+
+func test_history_does_not_change_the_fixed_pattern() -> void:
+	var history: History = new_history(fresh_folder("fixed_pattern"))
+	for fight: int in 5:
+		var state: CombatState = ScriptedPlayers.play(ScriptedPlayers.Style.ALWAYS_LEFT, fight, true)
+		var lanes: Array[int] = []
+		for record: CombatState.ExchangeRecord in state.records:
+			lanes.append(record.follow_up_lane)
+		check(lanes.slice(0, 4) == [-1, 1, 0, -1], "fight %d used %s" % [fight, lanes])
+		history.profile.add_fight(HabitProfile.count_dodges(state.records))
+
+
+func test_scripted_players_baseline() -> void:
+	var left: Dictionary = ScriptedPlayers.run_session(ScriptedPlayers.Style.ALWAYS_LEFT, 6, false)
+	var profile: HabitProfile = left["profile"]
+	check(left["wins"] == 6 and profile.total_right == 0 and profile.total_left == left["exchanges"],
+		"always left is seen as always left")
+	check(left["landed"][0] == left["used"][0] and left["used"][0] > 0, "left sweeps catch a player who stays left")
+	check(left["landed"][1] == 0 and left["landed"][2] == 0, "the others miss")
+
+	var mixed: HabitProfile = ScriptedPlayers.run_session(ScriptedPlayers.Style.ALTERNATING, 6, false)["profile"]
+	check(mixed.total_left == mixed.total_right, "alternating is balanced")
+
+	var switched: HabitProfile = ScriptedPlayers.run_session(ScriptedPlayers.Style.SWITCHING, 6, false)["profile"]
+	check(switched.total_left == switched.total_right, "straight counts remember both halves")
+	check(switched.effective_right > switched.effective_left * 4.0, "faded counts follow the new habit")
+
+	for style: int in ScriptedPlayers.NAMES.size():
+		var answered: Dictionary = ScriptedPlayers.run_session(style, 6, true)
+		check(answered["hits"] == 0 and answered["wins"] == 6,
+			"%s: every fixed-pattern hit is avoidable" % ScriptedPlayers.NAMES[style])
+
+
 # --- the real main scene, driven by key events -------------------------------
 
 func key_event(key: Key, pressed: bool = true) -> InputEventKey:
@@ -391,8 +644,9 @@ func frames(count: int) -> void:
 		await physics_frame
 
 
-func open_scene() -> Node:
+func open_scene(folder: String = "") -> Node:
 	var game: Node = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	game.save_folder = folder if not folder.is_empty() else fresh_folder("scene")
 	root.add_child(game)
 	await frames(3)
 	return game
@@ -469,4 +723,68 @@ func test_scene_play_to_the_end() -> void:
 		await physics_frame
 		guard += 1
 	check(state.outcome == Outcome.DEFEAT, "standing still is a defeat in the real scene")
+	await close_scene(game)
+
+
+func test_scene_records_only_finished_fights() -> void:
+	var folder: String = fresh_folder("scene_records")
+	var game: Node = await open_scene(folder)
+	var state: CombatState = game.state
+	var history: History = game.history
+
+	press(KEY_ENTER)
+	await frames(100)
+	press(KEY_A)
+	await frames(60)
+	press(KEY_ESCAPE)
+	press(KEY_R)
+	check(history.profile.fights == 0, "restarting records nothing")
+	await frames(100)
+	press(KEY_ESCAPE)
+	press(KEY_T)
+	check(not game.is_fighting() and state.tick == 0, "T returns to the title")
+	check(history.profile.fights == 0 and snapshot(folder).is_empty(), "leaving records nothing")
+
+	press(KEY_ENTER)
+	var guard: int = 0
+	while not state.is_over() and guard < 4000:
+		await physics_frame
+		guard += 1
+	await frames(HudView.RESULT_DELAY_TICKS + 60)
+	check(history.profile.fights == 1 and history.last_recorded, "one finished fight, one record")
+	check(history.profile.total_none == state.records.size(), "its openings were all 'no move'")
+	press(KEY_T)
+	check(history.profile.fights == 1, "leaving the results screen does not record again")
+	await close_scene(game)
+
+
+func test_scene_title_menu() -> void:
+	var folder: String = fresh_folder("scene_menu")
+	ProfileStore.new(folder).save_slot(1, seen(3, 1))
+	var game: Node = await open_scene(folder)
+	var history: History = game.history
+	check(history.slot == 1 and history.profile.total_left == 3, "slot 1 is loaded at start")
+
+	press(KEY_2)
+	check(history.slot == 2 and history.profile.fights == 0, "2 picks slot 2")
+	press(KEY_1)
+	press(KEY_O)
+	check(not history.is_watching(), "O turns watching off")
+	press(KEY_O)
+	check(history.is_watching(), "and on again")
+
+	press(KEY_BACKSPACE)
+	press(KEY_O)
+	press(KEY_O)
+	press(KEY_BACKSPACE)
+	check(history.profile.total_left == 3, "another key withdraws the erase request")
+	await frames(HudView.ERASE_CONFIRM_TICKS + 5)
+	press(KEY_BACKSPACE)
+	check(history.profile.total_left == 3, "so does waiting")
+	press(KEY_BACKSPACE)
+	check(history.profile.fights == 0 and history.profile.total_left == 0, "twice erases")
+	check(not game.is_fighting(), "none of this starts a fight")
+	check(history.notice.contains("erased"), "erasing is confirmed on screen")
+	press(KEY_ENTER)
+	check(history.notice.is_empty(), "the message does not follow you into the fight")
 	await close_scene(game)

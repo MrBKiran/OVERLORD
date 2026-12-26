@@ -11,6 +11,11 @@ const PlayerView = preload("res://src/view/player_view.gd")
 const FxView = preload("res://src/view/fx_view.gd")
 const HudView = preload("res://src/view/hud_view.gd")
 const Sfx = preload("res://src/audio/sfx.gd")
+const History = preload("res://src/save/history.gd")
+const ProfileStore = preload("res://src/save/profile_store.gd")
+
+## Tests change this before adding the scene, so they never touch real saves.
+var save_folder: String = "user://profiles"
 
 @onready var world: Node2D = $World
 @onready var arena: ArenaView = $World/Arena
@@ -22,6 +27,7 @@ const Sfx = preload("res://src/audio/sfx.gd")
 
 var state := CombatState.new()
 var input_adapter := InputAdapter.new()
+var history: History
 var paused: bool = false
 var reduced_motion: bool = false
 
@@ -35,6 +41,8 @@ func _ready() -> void:
 	fx.state = state
 	fx.player = player
 	hud.state = state
+	history = History.new(ProfileStore.new(save_folder))
+	hud.history = history
 	hud.reset()
 
 
@@ -44,6 +52,7 @@ func is_fighting() -> bool:
 
 func start_fight() -> void:
 	hud.screen = HudView.Screen.FIGHT
+	history.dismiss_notice()
 	_reset_presentation()
 	_play_phase_sound(state.phase)
 
@@ -51,6 +60,13 @@ func start_fight() -> void:
 func restart_fight() -> void:
 	state.restart()
 	start_fight()
+
+
+## Leaving an unfinished fight cancels it: nothing is recorded.
+func go_to_title() -> void:
+	state.restart()
+	hud.screen = HudView.Screen.TITLE
+	_reset_presentation()
 
 
 func set_paused(value: bool) -> void:
@@ -73,6 +89,11 @@ func _reset_presentation() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Any other key withdraws a pending "erase history".
+	if event is InputEventKey and event.is_pressed() and not event.is_echo() \
+			and not event.is_action_pressed(&"erase_history"):
+		hud.erase_armed_ticks = 0
+
 	if event.is_action_pressed(&"toggle_sound"):
 		sfx.muted = not sfx.muted
 		hud.muted = sfx.muted
@@ -84,14 +105,35 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed(&"quit") and (not is_fighting() or paused or state.is_over()):
 		get_tree().quit()
 	elif not is_fighting():
-		if event.is_action_pressed(&"confirm") or event.is_action_pressed(&"fire"):
-			start_fight()
+		_title_input(event)
+	elif event.is_action_pressed(&"to_title") and (paused or state.is_over()):
+		go_to_title()
 	elif event.is_action_pressed(&"pause") and not state.is_over():
 		set_paused(not paused)
 	elif event.is_action_pressed(&"restart") and (paused or state.is_over()):
 		restart_fight()
 	elif not paused and not state.is_over():
 		input_adapter.handle(event)
+
+
+func _title_input(event: InputEvent) -> void:
+	if event.is_action_pressed(&"confirm") or event.is_action_pressed(&"fire"):
+		start_fight()
+	elif event.is_action_pressed(&"slot_1"):
+		history.select_slot(1)
+	elif event.is_action_pressed(&"slot_2"):
+		history.select_slot(2)
+	elif event.is_action_pressed(&"slot_3"):
+		history.select_slot(3)
+	elif event.is_action_pressed(&"toggle_watching"):
+		history.toggle_watching()
+	elif event.is_action_pressed(&"erase_history"):
+		if hud.erase_armed_ticks > 0:
+			history.erase()
+			hud.erase_armed_ticks = 0
+		else:
+			hud.erase_armed_ticks = HudView.ERASE_CONFIRM_TICKS
+	hud.queue_redraw()
 
 
 func _set_reduced_motion(value: bool) -> void:
@@ -124,6 +166,8 @@ func _physics_process(_delta: float) -> void:
 			player.on_event(event)
 			fx.on_event(event)
 			_play_event_sound(event)
+			if event.kind == CombatEvent.Kind.FIGHT_ENDED:
+				history.record_fight(state)
 
 	arena.advance()
 	boss.advance()

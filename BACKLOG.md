@@ -14,11 +14,12 @@ A box is ticked only when its acceptance check has passed.
 
 ## M2: observe before adapting
 
-- [ ] Save slots and a versioned profile in `user://`, with damaged-save recovery
-- [ ] Count one completed opening dodge per exchange; update once per finished fight
-- [ ] Exclude cancelled fights and restarts
-- [ ] Show raw dodge counts on the results screen
-- [ ] Scripted players: always left, alternating, switching; record hit rates
+- [x] Save slots and a versioned profile in `user://`, with damaged-save recovery
+- [x] Count one completed opening dodge per exchange; update once per finished fight
+- [x] Exclude cancelled fights and restarts
+- [x] Show raw dodge counts on the results screen
+- [x] Scripted players: always left, alternating, switching; record hit rates
+- [ ] Hands-on: counts match play and survive a restart of the game (Windows)
 
 ## M3: adaptive rematch
 

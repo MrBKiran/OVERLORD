@@ -4,12 +4,16 @@ extends Node2D
 
 const Look = preload("res://src/view/look.gd")
 const CombatState = preload("res://src/core/combat_state.gd")
+const History = preload("res://src/save/history.gd")
 
 enum Screen { TITLE, FIGHT }
 
 const RESULT_DELAY_TICKS := 80
+const ERASE_CONFIRM_TICKS := 240
 
 var state: CombatState
+var history: History
+var erase_armed_ticks: int = 0
 var screen: Screen = Screen.TITLE
 var paused: bool = false
 var muted: bool = false
@@ -22,12 +26,14 @@ var _boss_ghost: float = 12.0
 
 func reset() -> void:
 	_over_ticks = 0
+	erase_armed_ticks = 0
 	_boss_ghost = state.config.boss_max_health
 	queue_redraw()
 
 
 func advance() -> void:
 	_time += 1
+	erase_armed_ticks = maxi(erase_armed_ticks - 1, 0)
 	if state.is_over():
 		_over_ticks += 1
 	_boss_ghost = move_toward(_boss_ghost, state.boss_health, 0.05)
@@ -78,6 +84,9 @@ func _draw_boss_bar() -> void:
 	var exchange: int = state.records.size()
 	draw_string(Look.font(), Vector2(30, 34), "EXCHANGE %d" % exchange, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Look.TEXT_DIM)
 	draw_string(Look.font(), Vector2(30, 56), "FIXED PATTERN", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(Look.TEXT_DIM, 0.7))
+	var watching: String = "WATCHING" if history.is_watching() else "NOT RECORDING"
+	draw_string(Look.font(), Vector2(30, 76), "SLOT %d  ·  %s" % [history.slot, watching],
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(Look.TEXT_DIM, 0.7))
 
 
 func _draw_player_status() -> void:
@@ -155,28 +164,65 @@ func _panel(rect: Rect2, accent: Color) -> void:
 
 
 func _draw_title() -> void:
-	_panel(Rect2(290, 96, 700, 528), Look.AMBER)
-	Look.text(self, Vector2(640, 190), "OVERLORD", 76, Look.PALE)
-	Look.text(self, Vector2(640, 224), "A sentry guards the last lift out of a failing reactor.", 18, Look.TEXT_DIM)
+	_panel(Rect2(290, 56, 700, 608), Look.AMBER)
+	Look.text(self, Vector2(640, 138), "OVERLORD", 72, Look.PALE)
+	Look.text(self, Vector2(640, 170), "A sentry guards the last lift out of a failing reactor.", 18, Look.TEXT_DIM)
 
 	var rows: Array[Array] = [
-		["A  or  ←", "Dodge one lane left"],
-		["D  or  →", "Dodge one lane right"],
+		["A / D  or  ← / →", "Dodge one lane"],
 		["SPACE", "Fire a pulse at the core"],
 		["ESC", "Pause"],
 		["M  /  V", "Mute  /  reduced motion"],
 	]
 	for i: int in rows.size():
-		var y: float = 282.0 + i * 34.0
-		Look.text(self, Vector2(500, y), rows[i][0], 18, Look.AMBER)
-		draw_string(Look.font(), Vector2(600, y), rows[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Look.PALE)
+		var y: float = 214.0 + i * 28.0
+		Look.text(self, Vector2(490, y), rows[i][0], 17, Look.AMBER)
+		draw_string(Look.font(), Vector2(600, y), rows[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Look.PALE)
 
-	Look.text(self, Vector2(640, 486), "Dodge the centre strike, then the follow-up.", 18, Look.PALE)
-	Look.text(self, Vector2(640, 512), "Fire while the armour vents. Twelve hits bring it down.", 18, Look.PALE)
+	Look.text(self, Vector2(640, 344), "Dodge the centre strike, then the follow-up.", 17, Look.PALE)
+	Look.text(self, Vector2(640, 368), "Fire while the armour vents. Twelve hits bring it down.", 17, Look.PALE)
+	draw_rect(Rect2(340, 388, 600, 2), Look.STEEL)
+	_draw_slot_section()
 
 	var pulse: float = 1.0 if reduced_motion else 0.7 + 0.3 * sin(_time * 0.08)
-	Look.text(self, Vector2(640, 570), "Press ENTER or SPACE to engage", 24, Color(Look.CYAN, pulse))
-	Look.text(self, Vector2(640, 600), "Q quits     %s" % _settings_line(), 13, Look.TEXT_DIM)
+	Look.text(self, Vector2(640, 610), "Press ENTER or SPACE to engage", 24, Color(Look.CYAN, pulse))
+	Look.text(self, Vector2(640, 642), "Q quits     %s" % _settings_line(), 13, Look.TEXT_DIM)
+
+
+## Which save slot is in use, what it holds and how to change that.
+func _draw_slot_section() -> void:
+	Look.text(self, Vector2(500, 424), "SAVE SLOT", 16, Look.TEXT_DIM)
+	for i: int in 3:
+		var box := Rect2(570 + i * 52, 402, 40, 32)
+		var chosen: bool = history.slot == i + 1
+		draw_rect(box, Look.STEEL_LIGHT if chosen else Look.STEEL_DARK)
+		draw_rect(box, Look.AMBER if chosen else Look.STEEL, false, 2.0)
+		Look.text(self, box.get_center() + Vector2(0, 7), str(i + 1), 19, Look.PALE if chosen else Look.TEXT_DIM)
+	Look.text(self, Vector2(790, 424), "press 1, 2 or 3", 14, Look.TEXT_DIM)
+
+	var watching: bool = history.is_watching()
+	Look.text(self, Vector2(640, 466),
+		"O   Sentry watching: %s" % ("ON, it records your opening dodges" if watching else "OFF, nothing is recorded"),
+		17, Look.CYAN if watching else Look.TEXT_DIM)
+
+	var profile: History.HabitProfile = history.profile
+	var summary: String = "Nothing recorded in this slot yet."
+	if profile.fights > 0:
+		summary = "Opened  %s   (%d %s)" % [
+			_counts(profile.total_left, profile.total_right, profile.total_none),
+			profile.fights, "fight" if profile.fights == 1 else "fights"]
+	Look.text(self, Vector2(640, 496), summary, 17, Look.PALE)
+
+	if erase_armed_ticks > 0:
+		Look.text(self, Vector2(640, 528), "Press BACKSPACE again to erase slot %d" % history.slot, 17, Look.DANGER)
+	else:
+		Look.text(self, Vector2(640, 528), "BACKSPACE erases this slot's history", 14, Look.TEXT_DIM)
+	if not history.notice.is_empty():
+		Look.text(self, Vector2(640, 558), history.notice, 15, Look.AMBER)
+
+
+func _counts(left: int, right: int, none: int) -> String:
+	return "left %d  ·  right %d  ·  no move %d" % [left, right, none]
 
 
 func _settings_line() -> String:
@@ -184,21 +230,23 @@ func _settings_line() -> String:
 
 
 func _draw_pause() -> void:
-	_panel(Rect2(420, 200, 440, 320), Look.CYAN)
-	Look.text(self, Vector2(640, 268), "PAUSED", 44, Look.PALE)
+	_panel(Rect2(420, 190, 440, 344), Look.CYAN)
+	Look.text(self, Vector2(640, 254), "PAUSED", 44, Look.PALE)
 	var rows: Array[String] = [
-		"ESC   resume", "R   restart fight", "M   sound", "V   reduced motion", "Q   quit game"]
+		"ESC   resume", "R   restart fight", "T   title screen", "M   sound", "V   reduced motion",
+		"Q   quit game"]
 	for i: int in rows.size():
-		Look.text(self, Vector2(640, 320 + i * 32), rows[i], 20, Look.PALE)
-	Look.text(self, Vector2(640, 496), _settings_line(), 14, Look.TEXT_DIM)
+		Look.text(self, Vector2(640, 298 + i * 30), rows[i], 20, Look.PALE)
+	Look.text(self, Vector2(640, 488), "Leaving now does not record this fight.", 14, Look.TEXT_DIM)
+	Look.text(self, Vector2(640, 514), _settings_line(), 14, Look.TEXT_DIM)
 
 
 func _draw_results() -> void:
 	var won: bool = state.outcome == CombatState.Outcome.VICTORY
 	var accent: Color = Look.CYAN if won else Look.DANGER
-	_panel(Rect2(390, 170, 500, 380), accent)
-	Look.text(self, Vector2(640, 244), "SENTRY DOWN" if won else "SYSTEM FAILURE", 44, accent)
-	Look.text(self, Vector2(640, 276), "The lift is open." if won else "The sentry holds the lift.", 18, Look.TEXT_DIM)
+	_panel(Rect2(350, 90, 580, 540), accent)
+	Look.text(self, Vector2(640, 162), "SENTRY DOWN" if won else "SYSTEM FAILURE", 44, accent)
+	Look.text(self, Vector2(640, 194), "The lift is open." if won else "The sentry holds the lift.", 18, Look.TEXT_DIM)
 
 	var rows: Array[Array] = [
 		["Exchanges", str(state.records.size())],
@@ -208,8 +256,34 @@ func _draw_results() -> void:
 		["Pulses shielded", str(state.shots_shielded)],
 	]
 	for i: int in rows.size():
-		var y: float = 328.0 + i * 30.0
-		draw_string(Look.font(), Vector2(480, y), rows[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 19, Look.TEXT_DIM)
-		draw_string(Look.font(), Vector2(700, y), rows[i][1], HORIZONTAL_ALIGNMENT_RIGHT, 100, 19, Look.PALE)
+		var y: float = 236.0 + i * 28.0
+		draw_string(Look.font(), Vector2(480, y), rows[i][0], HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Look.TEXT_DIM)
+		draw_string(Look.font(), Vector2(700, y), rows[i][1], HORIZONTAL_ALIGNMENT_RIGHT, 100, 18, Look.PALE)
 
-	Look.text(self, Vector2(640, 510), "R  rematch          Q  quit", 22, Look.PALE)
+	draw_rect(Rect2(400, 376, 480, 2), Look.STEEL)
+	_draw_observation()
+	Look.text(self, Vector2(640, 596), "R  rematch        T  title        Q  quit", 22, Look.PALE)
+
+
+## Straight counts, for this fight and for the slot.
+func _draw_observation() -> void:
+	Look.text(self, Vector2(640, 406), "OPENING DODGES", 16, Look.AMBER)
+	var counts: Dictionary = history.last_counts
+	if not counts.is_empty():
+		Look.text(self, Vector2(640, 438),
+			"This fight:  %s" % _counts(counts["left"], counts["right"], counts["none"]), 18, Look.PALE)
+
+	var profile: History.HabitProfile = history.profile
+	if profile.fights > 0:
+		Look.text(self, Vector2(640, 468), "Slot %d, %d %s:  %s" % [
+			history.slot, profile.fights, "fight" if profile.fights == 1 else "fights",
+			_counts(profile.total_left, profile.total_right, profile.total_none)], 18, Look.PALE)
+
+	var line: String = "The sentry is only watching. Its pattern has not changed."
+	if not history.is_watching():
+		line = "Watching is off. This fight was not recorded."
+	elif not history.last_recorded:
+		line = "This fight was not recorded."
+	Look.text(self, Vector2(640, 504), line, 15, Look.TEXT_DIM)
+	if not history.notice.is_empty():
+		Look.text(self, Vector2(640, 532), history.notice, 15, Look.AMBER)
