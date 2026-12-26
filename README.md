@@ -99,7 +99,7 @@ cue.
 & $godot --headless --path . --script res://tests/run.gd
 ```
 
-Expected last line: `PASS  37 tests, 706 checks`. The exit code is 1 if anything
+Expected last line: `PASS  37 tests, 707 checks`. The exit code is 1 if anything
 fails. The tests cover the combat rules, the history and save files, and drive
 the real main scene with key events. They save only under
 `user://test_profiles`, never over your history.

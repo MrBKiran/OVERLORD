@@ -18,7 +18,7 @@
 
 ### Verified in the cloud (Linux machine, Godot 4.8 from nixpkgs, no GPU)
 
-- `godot --headless --path . --script res://tests/run.gd`: `PASS 37 tests, 706 checks`.
+- `godot --headless --path . --script res://tests/run.gd`: `PASS 37 tests, 707 checks`.
 - Scripted baseline recorded in `docs/baseline-fixed.md`.
 - Title, results, erase prompt and pause screens inspected as software-rendered
   screenshots.
