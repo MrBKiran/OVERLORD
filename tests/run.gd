@@ -8,6 +8,7 @@ const CombatEvent = preload("res://src/core/combat_event.gd")
 const FixedPolicy = preload("res://src/core/fixed_policy.gd")
 const InputAdapter = preload("res://src/input/input_adapter.gd")
 const HudView = preload("res://src/view/hud_view.gd")
+const Sfx = preload("res://src/audio/sfx.gd")
 
 const Phase = CombatState.Phase
 const Outcome = CombatState.Outcome
@@ -397,6 +398,16 @@ func open_scene() -> Node:
 	return game
 
 
+## Lets the audio thread release its sounds, so nothing is reported as leaked.
+func close_scene(game: Node) -> void:
+	(game.get_node("Sfx") as Sfx).stop_all()
+	await frames(2)
+	OS.delay_msec(100)
+	await frames(2)
+	game.queue_free()
+	await frames(2)
+
+
 func test_scene_pause_and_restart() -> void:
 	var game: Node = await open_scene()
 	var state: CombatState = game.state
@@ -428,8 +439,7 @@ func test_scene_pause_and_restart() -> void:
 	check(game.paused, "losing focus pauses")
 	press(KEY_R)
 	check(not game.paused and state.fight_id == 2 and state.tick == 0, "R restarts from pause")
-	game.queue_free()
-	await frames(2)
+	await close_scene(game)
 
 
 func test_scene_play_to_the_end() -> void:
@@ -459,5 +469,4 @@ func test_scene_play_to_the_end() -> void:
 		await physics_frame
 		guard += 1
 	check(state.outcome == Outcome.DEFEAT, "standing still is a defeat in the real scene")
-	game.queue_free()
-	await frames(2)
+	await close_scene(game)
