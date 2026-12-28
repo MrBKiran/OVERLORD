@@ -11,6 +11,8 @@ const Strike = preload("res://src/core/strike.gd")
 const History = preload("res://src/save/history.gd")
 const AdaptivePolicy = preload("res://src/core/adaptive_policy.gd")
 const PatternPolicy = preload("res://src/core/pattern_policy.gd")
+const Settings = preload("res://src/save/settings.gd")
+const Bindings = preload("res://src/input/bindings.gd")
 
 enum Screen { TITLE, FIGHT }
 
@@ -25,8 +27,8 @@ var history: History
 var erase_armed_ticks: int = 0
 var screen: Screen = Screen.TITLE
 var paused: bool = false
-var muted: bool = false
-var music_on: bool = true
+var settings: Settings
+var gamepad: bool = false     ## The last press came from a gamepad.
 var reduced_motion: bool = false
 
 var _time: int = 0
@@ -53,6 +55,10 @@ func advance() -> void:
 func results_visible() -> bool:
 	var delay: int = VICTORY_DELAY_TICKS if state.outcome == CombatState.Outcome.VICTORY else RESULT_DELAY_TICKS
 	return state.is_over() and _over_ticks >= delay
+
+
+func _key(action: StringName) -> String:
+	return Bindings.label(settings, action, gamepad)
 
 
 func _pulse(speed: float = 0.08) -> float:
@@ -100,6 +106,9 @@ func _draw_boss_bar() -> void:
 		draw_rect(shell, Look.VIOLET)
 
 	var y: float = 74.0 if state.shell_health > 0 else 65.0
+	if not state.is_over():
+		# A backing keeps the word readable over the sentry.
+		draw_rect(Rect2(530, y - 17, 220, 22), Color(0.02, 0.03, 0.06, 0.72))
 	if state.is_core_exposed():
 		var word: String = "BREAK THE SHELL" if state.shell_health > 0 else "CORE EXPOSED"
 		Look.text(self, Vector2(640, y), word, 22, Look.CYAN, Look.FONT_BOLD)
@@ -111,6 +120,12 @@ func _draw_boss_bar() -> void:
 
 func _draw_battle_panel() -> void:
 	Look.panel(self, Rect2(16, 14, 232, 78), Look.AMBER)
+	if state.practice:
+		Look.text(self, Vector2(30, 40), "TRAINING", 22, Look.GOLD, Look.FONT_BOLD, 0.0)
+		Look.text(self, Vector2(30, 62), "Exchange %d  ·  hit %d times" % [state.records.size(), state.hits_taken],
+			18, Look.TEXT_DIM, Look.FONT, 0.0)
+		Look.text(self, Vector2(30, 82), "Nothing is recorded", 15, Look.TEXT_DIM, Look.FONT, 0.0)
+		return
 	Look.text(self, Vector2(30, 40), "BATTLE %d / %d" % [state.stage.number, Stage.COUNT], 22, Look.PALE,
 		Look.FONT_BOLD, 0.0)
 	Look.text(self, Vector2(30, 62), "Exchange %d" % state.records.size(), 18, Look.TEXT_DIM, Look.FONT, 0.0)
@@ -121,6 +136,9 @@ func _draw_battle_panel() -> void:
 ## What the sentry believes about you, from earlier fights only. It never shows
 ## which attack is already committed.
 func _draw_mind_panel() -> void:
+	if state.practice:
+		_draw_drill_panel()
+		return
 	var policy := state.policy as AdaptivePolicy
 	var box := Rect2(1004, 14, 260, 112)
 	Look.panel(self, box, Look.GOLD if policy != null else Look.STEEL_EDGE)
@@ -147,6 +165,18 @@ func _draw_mind_panel() -> void:
 	Look.text(self, Vector2(1134, 122), line, 15, Look.GOLD if expects != 0 else Look.TEXT_DIM, Look.FONT_BOLD)
 
 
+## Which attack training will send, and how to change it.
+func _draw_drill_panel() -> void:
+	Look.panel(self, Rect2(1004, 14, 260, 136), Look.GOLD)
+	Look.text(self, Vector2(1134, 38), "LB / RB  change attack" if gamepad else "1 - 4  change attack",
+		15, Look.TEXT_DIM, Look.FONT_BOLD)
+	for kind: int in Stage.Kind.size():
+		var chosen: bool = kind == state.practice_kind
+		var line: String = "%d   %s" % [kind + 1, Stage.KIND_NAMES[kind]]
+		Look.text(self, Vector2(1040, 62 + kind * 22), line, 18 if chosen else 16,
+			Look.GOLD if chosen else Look.TEXT_DIM, Look.FONT_BOLD if chosen else Look.FONT, 0.0)
+
+
 ## The two bottom panels sit below the runner's feet and outside the lanes.
 func _draw_player_panel() -> void:
 	Look.panel(self, Rect2(12, 664, 262, 46), Look.CYAN, 0.86, 8.0)
@@ -165,12 +195,12 @@ func _draw_player_panel() -> void:
 
 func _draw_weapon_panel() -> void:
 	Look.panel(self, Rect2(1036, 662, 232, 52), Look.GOLD if state.nerve > 0 else Look.CYAN, 0.86, 8.0)
-	Look.text(self, Vector2(1048, 683), "SPACE  Pulse", 17, Look.PALE, Look.FONT_BOLD, 0.0)
+	Look.text(self, Vector2(1048, 683), "%s  Pulse" % _key(&"fire"), 17, Look.PALE, Look.FONT_BOLD, 0.0)
 	var ready: float = 1.0 - float(state.shot_cooldown) / state.config.shot_cooldown_ticks
 	draw_rect(Rect2(1178, 673, 78, 8), Look.STEEL_DARK)
 	draw_rect(Rect2(1178, 673, 78 * ready, 8), Look.CYAN if state.shot_cooldown == 0 else Look.STEEL_EDGE)
 
-	Look.text(self, Vector2(1048, 706), "W  Lance %d" % state.lance_damage(), 17, Look.GOLD, Look.FONT_BOLD, 0.0)
+	Look.text(self, Vector2(1048, 706), "%s  Lance %d" % [_key(&"lance"), state.lance_damage()], 17, Look.GOLD, Look.FONT_BOLD, 0.0)
 	draw_rect(Rect2(1178, 696, 78, 8), Look.STEEL_DARK)
 	draw_rect(Rect2(1178, 696, 78 * state.charge_progress(), 8), Look.GOLD)
 
@@ -197,7 +227,7 @@ func _draw_callout() -> void:
 			color = words[2]
 		CombatState.Phase.VENT:
 			title = "STRIKE BACK"
-			detail = "SPACE quick pulse   ·   W charge the Lance"
+			detail = "%s quick pulse   ·   %s charge the Lance" % [_key(&"fire"), _key(&"lance")]
 			color = Look.CYAN
 	var width: float = maxf(Look.text_width(title, 30, Look.FONT_BOLD), Look.text_width(detail, 18)) + 56.0
 	Look.panel(self, Rect2(640 - width * 0.5, 328, width, 62), color, 0.8)
@@ -256,10 +286,14 @@ func _draw_title() -> void:
 	_draw_battle_cards()
 	_draw_slot_section()
 
-	Look.text(self, Vector2(640, 688), "ENTER  fight          A / D  choose battle", 26,
-		Color(Look.CYAN, _pulse()), Look.FONT_BOLD)
+	var menu: String = "ENTER  fight       A / D  choose battle       P  practise       TAB  settings"
+	if gamepad:
+		menu = "A  fight       D-pad  choose battle       Y  practise       BACK  settings"
+	Look.text(self, Vector2(640, 688), menu, 24, Color(Look.CYAN, _pulse()), Look.FONT_BOLD)
 	Look.text(self, Vector2(640, 711),
-		"In the fight:  A/D dodge  ·  SPACE pulse  ·  W lance  ·  ESC pause        Q quit  ·  %s" % _settings_line(),
+		"In the fight:  %s / %s dodge  ·  %s pulse  ·  %s lance  ·  %s pause        %s%s" % [
+			_key(&"move_left"), _key(&"move_right"), _key(&"fire"), _key(&"lance"),
+			"START" if gamepad else "ESC", "" if gamepad else "Q quit  ·  ", _settings_line()],
 		14, Look.TEXT_DIM)
 
 
@@ -326,22 +360,31 @@ func _counts(left: int, right: int, none: int) -> String:
 
 
 func _settings_line() -> String:
-	return "sound %s  ·  music %s  ·  reduced motion %s" % [
-		"off" if muted else "on", "on" if music_on else "off", "on" if reduced_motion else "off"]
+	var line: String = "sound %s  ·  music %s  ·  reduced motion %s" % [
+		"off" if settings.muted else "on", "on" if settings.music_on else "off",
+		"on" if reduced_motion else "off"]
+	if settings.warning > 0:
+		line += "  ·  warnings %s" % Settings.WARNING_NAMES[settings.warning].to_lower()
+	return line
 
 
 func _draw_pause() -> void:
 	draw_rect(Rect2(Vector2.ZERO, Look.SIZE), Color(0.01, 0.015, 0.03, 0.72))
-	Look.panel(self, Rect2(410, 150, 460, 420), Look.CYAN, 0.97, 18.0)
+	Look.panel(self, Rect2(360, 150, 560, 430), Look.CYAN, 0.97, 18.0)
 	Look.text(self, Vector2(640, 218), "PAUSED", 42, Look.PALE, Look.FONT_TITLE)
 	var rows: Array[Array] = [
-		["ESC", "resume"], ["R", "restart this battle"], ["T", "title screen"], ["M", "sound"], ["B", "music"],
-		["V", "reduced motion"], ["Q", "quit game"]]
+		["ESC", "resume"], ["R", "restart"], ["T", "title screen"], ["TAB", "settings and controls"],
+		["M", "sound"], ["B", "music"], ["V", "reduced motion"], ["Q", "quit game"]]
+	if gamepad:
+		rows = [["START", "resume"], ["Y", "restart"], ["X", "title screen"], ["BACK", "settings and controls"]]
 	for i: int in rows.size():
 		Look.text(self, Vector2(590, 264 + i * 32), rows[i][0], 22, Look.AMBER, Look.FONT_BOLD, 1.0)
 		Look.text(self, Vector2(614, 264 + i * 32), rows[i][1], 22, Look.PALE, Look.FONT, 0.0)
-	Look.text(self, Vector2(640, 516), "Leaving now does not record this fight.", 16, Look.TEXT_DIM)
-	Look.text(self, Vector2(640, 546), _settings_line(), 16, Look.TEXT_DIM)
+	var note: String = "Leaving now does not record this fight."
+	if state.practice:
+		note = "Training is never recorded."
+	Look.text(self, Vector2(640, 532), note, 16, Look.TEXT_DIM)
+	Look.text(self, Vector2(640, 562), _settings_line(), 16, Look.TEXT_DIM)
 
 
 # --- results -----------------------------------------------------------------
@@ -381,11 +424,14 @@ func _draw_results() -> void:
 
 	if not history.notice.is_empty():
 		Look.text(self, Vector2(640, 616), history.notice, 17, Look.AMBER)
-	var keys: String = "R  retry          T  title          Q  quit"
+	var again: String = "Y" if gamepad else "R"
+	var title_key: String = "X" if gamepad else "T"
+	var keys: String = "%s  retry          %s  title" % [again, title_key]
 	if won:
-		keys = "ENTER  next battle          R  again          T  title"
+		keys = "%s  next battle          %s  again          %s  title" % [
+			"A" if gamepad else "ENTER", again, title_key]
 		if ending:
-			keys = "R  fight the Overlord again          T  title          Q  quit"
+			keys = "%s  fight the Overlord again          %s  title" % [again, title_key]
 	Look.text(self, Vector2(640, 660), keys, 26, Color(Look.PALE, _pulse()), Look.FONT_BOLD)
 
 

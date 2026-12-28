@@ -10,10 +10,14 @@ const SOUNDS: Array[StringName] = [
 ## Music layers, all the same length, played together and faded in by intensity.
 const LAYERS: Array[StringName] = [&"music_base", &"music_drums", &"music_lead"]
 const SILENT_DB := -60.0
+const EFFECTS_DB := -4.0
+const MUSIC_DB := -9.0
 
 var muted: bool = false
 var music_on: bool = true
 var intensity: int = 1       ## How many layers should be heard.
+var music_gain: float = 1.0  ## 0.0 to 1.0, after the master volume.
+var effects_gain: float = 1.0
 
 var _players: Dictionary[StringName, AudioStreamPlayer] = {}
 var _music: Array[AudioStreamPlayer] = []
@@ -23,7 +27,7 @@ func _ready() -> void:
 	for sound: StringName in SOUNDS:
 		var player := AudioStreamPlayer.new()
 		player.stream = load("res://assets/audio/%s.wav" % sound)
-		player.volume_db = -4.0
+		player.volume_db = EFFECTS_DB
 		# Rapid pulses and dodges may overlap their own tails.
 		player.max_polyphony = 3
 		add_child(player)
@@ -48,12 +52,21 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	for i: int in _music.size():
-		var target: float = -9.0 if i < intensity and music_on and not muted else SILENT_DB
+		var audible: bool = i < intensity and music_on and not muted and music_gain > 0.0
+		var target: float = MUSIC_DB + linear_to_db(music_gain) if audible else SILENT_DB
 		_music[i].volume_db = move_toward(_music[i].volume_db, target, delta * 60.0)
 
 
+## Volumes as fractions, each already scaled by the master volume.
+func set_mix(music: float, effects: float) -> void:
+	music_gain = clampf(music, 0.0, 1.0)
+	effects_gain = clampf(effects, 0.0, 1.0)
+	for player: AudioStreamPlayer in _players.values():
+		player.volume_db = EFFECTS_DB + linear_to_db(effects_gain) if effects_gain > 0.0 else SILENT_DB
+
+
 func play(sound: StringName) -> void:
-	if muted or not _players.has(sound):
+	if muted or effects_gain <= 0.0 or not _players.has(sound):
 		return
 	_players[sound].play()
 

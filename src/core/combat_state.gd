@@ -25,6 +25,11 @@ var policy: FixedPolicy
 var stage: Stage
 var fight_id: int = 0
 
+## Training: hits cost no health, the sentry cannot fall, and every exchange
+## uses the attack the player picked. Set before restart().
+var practice: bool = false
+var practice_kind: Stage.Kind = Stage.Kind.SWEEP
+
 var tick: int = 0
 var phase: Phase = Phase.READY
 var phase_tick: int = 0             ## Ticks spent in the current phase.
@@ -248,6 +253,11 @@ func _hit_boss(damage: int, lance: bool) -> void:
 		if shell_health == 0:
 			_emit(CombatEvent.Kind.SHELL_BROKEN)
 		return
+	if practice:
+		boss_health -= damage
+		if boss_health <= 0:
+			boss_health = stage.boss_health
+		return
 	var half: int = stage.boss_health / 2
 	if stage.shell_health > 0 and not shell_used and boss_health - damage <= half:
 		# The blow that reaches half health stops there and the shell closes.
@@ -289,7 +299,8 @@ func _land(strike: Strike) -> void:
 		record.follow_up_impact_tick = tick
 		record.follow_up_hit = record.follow_up_hit or strike.hit
 	if strike.hit:
-		player_health = maxi(player_health - 1, 0)
+		if not practice:
+			player_health = maxi(player_health - 1, 0)
 		hits_taken += 1
 		if player_health == 0:
 			_end_fight(Outcome.DEFEAT)
@@ -308,8 +319,9 @@ func _gain_nerve() -> void:
 func _advance_phase() -> void:
 	match phase:
 		Phase.READY:
-			strikes = [Strike.new([0] as Array[int], 0, config.opening_ticks)]
-			_enter_phase(Phase.OPENING, config.opening_ticks)
+			var opening: int = _warning(config.opening_ticks)
+			strikes = [Strike.new([0] as Array[int], 0, opening)]
+			_enter_phase(Phase.OPENING, opening)
 		Phase.OPENING:
 			strikes = _follow_ups
 			var length: int = 0
@@ -343,7 +355,7 @@ func _begin_exchange(ready_length: int) -> void:
 	record.fight_id = fight_id
 	record.number = records.size() + 1
 	record.decision_tick = tick
-	record.kind = stage.kind_for(records.size())
+	record.kind = practice_kind if practice else stage.kind_for(records.size())
 	_follow_ups = _build_follow_ups(record)
 	records.append(record)
 
@@ -371,19 +383,25 @@ func _choose(record: ExchangeRecord) -> int:
 
 func _build_follow_ups(record: ExchangeRecord) -> Array[Strike]:
 	var first: int = _choose(record)
+	var sweep: int = _warning(SWEEP_TICKS)
 	match record.kind:
 		Stage.Kind.DOUBLE:
-			return [Strike.new([first] as Array[int], 0, SWEEP_TICKS),
-				Strike.new([_choose(record)] as Array[int], SWEEP_TICKS, SWEEP_TICKS * 2)]
+			return [Strike.new([first] as Array[int], 0, sweep),
+				Strike.new([_choose(record)] as Array[int], sweep, sweep * 2)]
 		Stage.Kind.DELAYED:
-			return [Strike.new([first] as Array[int], 0, DELAY_FIRST_AT, true),
-				Strike.new([_choose(record)] as Array[int], DELAY_SECOND_FROM, DELAY_SECOND_AT)]
+			return [Strike.new([first] as Array[int], 0, _warning(DELAY_FIRST_AT), true),
+				Strike.new([_choose(record)] as Array[int], _warning(DELAY_SECOND_FROM), _warning(DELAY_SECOND_AT))]
 		Stage.Kind.TWIN:
 			# A side lane brings the centre with it. The centre brings a side.
 			var other: int = 0 if first != 0 else (-1 if record.number % 2 == 0 else 1)
-			return [Strike.new([first, other] as Array[int], 0, TWIN_TICKS)]
+			return [Strike.new([first, other] as Array[int], 0, _warning(TWIN_TICKS))]
 		_:
-			return [Strike.new([first] as Array[int], 0, SWEEP_TICKS)]
+			return [Strike.new([first] as Array[int], 0, sweep)]
+
+
+## A warning's length under the player's setting. It can only get longer.
+func _warning(ticks: int) -> int:
+	return roundi(ticks * maxf(config.warning_scale, 1.0))
 
 
 func _enter_phase(new_phase: Phase, length: int) -> void:

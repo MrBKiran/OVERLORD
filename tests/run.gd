@@ -17,6 +17,10 @@ const PatternPolicy = preload("res://src/core/pattern_policy.gd")
 const ScriptedPlayers = preload("res://tests/scripted_players.gd")
 const Bot = preload("res://tests/bot.gd")
 const Stage = preload("res://src/core/stage.gd")
+const Settings = preload("res://src/save/settings.gd")
+const Bindings = preload("res://src/input/bindings.gd")
+const Navigation = preload("res://src/input/navigation.gd")
+const SettingsView = preload("res://src/view/settings_view.gd")
 
 ## Every save made by a test goes under here, never into the player's folder.
 const TEST_SAVES := "user://test_profiles"
@@ -120,6 +124,15 @@ func _run() -> void:
 		test.call()
 
 	var scenes: Array[Callable] = [
+		test_settings_round_trip,
+		test_bad_settings_files,
+		test_rebinding,
+		test_stick_gives_one_step_per_push,
+		test_longer_warnings_never_shorten_and_stay_winnable,
+		test_training_cannot_be_lost_or_won,
+		test_scene_settings_menu_and_controls,
+		test_scene_gamepad,
+		test_scene_training,
 		test_scene_pause_and_restart, test_scene_play_to_the_end,
 		test_scene_records_only_finished_fights, test_scene_title_menu, test_scene_adaptive_rematch,
 		test_scene_next_battle_and_lance]
@@ -1009,6 +1022,297 @@ func test_progress_unlocks_and_erases() -> void:
 	check(history.unlocked == 2 and history.battle == 2, "progress is saved")
 	history.erase()
 	check(new_history(folder).unlocked == 1, "erasing the slot clears it")
+
+
+# --- settings, controls and training -----------------------------------------
+
+func pad_event(button: JoyButton, pressed: bool = true) -> InputEventJoypadButton:
+	var event := InputEventJoypadButton.new()
+	event.button_index = button
+	event.pressed = pressed
+	return event
+
+
+func pad(button: JoyButton) -> void:
+	root.push_input(pad_event(button))
+	root.push_input(pad_event(button, false))
+
+
+func tilt(value: float, axis: JoyAxis = JOY_AXIS_LEFT_X) -> InputEventJoypadMotion:
+	var event := InputEventJoypadMotion.new()
+	event.axis = axis
+	event.axis_value = value
+	return event
+
+
+func test_settings_round_trip() -> void:
+	var path: String = fresh_folder("settings").path_join("settings.json")
+	var settings := Settings.new(path)
+	settings.load_file()
+	check(settings.master == 10 and settings.warning == 0 and settings.writable, "a new player gets defaults")
+	settings.master = 4
+	settings.music = 0
+	settings.effects = 7
+	settings.muted = true
+	settings.music_on = false
+	settings.reduced_motion = true
+	settings.warning = 2
+	settings.keys = {"lance": [KEY_L]}
+	settings.buttons = {"fire": [JOY_BUTTON_B]}
+	check(settings.save_file() == OK, "saved")
+	var again := Settings.new(path)
+	again.load_file()
+	check(again.master == 4 and again.music == 0 and again.effects == 7, "volumes come back")
+	check(again.muted and not again.music_on and again.reduced_motion, "toggles come back")
+	check(again.warning_scale() == 1.5, "warning time comes back")
+	check(Bindings.keys_of(again, &"lance") == ([KEY_L] as Array[int]), "a changed key comes back")
+	check(Bindings.buttons_of(again, &"fire") == ([JOY_BUTTON_B] as Array[int]), "and a changed button")
+	check(Bindings.keys_of(again, &"fire") == ([KEY_SPACE] as Array[int]), "untouched controls stay default")
+
+
+func test_bad_settings_files() -> void:
+	var folder: String = fresh_folder("settings_bad")
+	var path: String = folder.path_join("settings.json")
+	write_file(path, "{ not json")
+	var settings := Settings.new(path)
+	settings.load_file()
+	check(settings.master == 10 and FileAccess.file_exists(path + ".damaged"), "a damaged file is set aside")
+	write_file(path, '{"version": 1, "master": 99, "warning": -3, "music": "loud", "keys": {"fire": ["x"]}}')
+	settings.load_file()
+	check(settings.master == 10 and settings.warning == 0 and settings.music == 10, "values are clamped")
+	check(Bindings.keys_of(settings, &"fire") == ([KEY_SPACE] as Array[int]), "a bad binding is ignored")
+	var newer: String = '{"version": 9, "master": 2}'
+	write_file(path, newer)
+	settings.load_file()
+	check(not settings.writable and settings.save_file() != OK, "a newer file is not written")
+	check(FileAccess.get_file_as_string(path) == newer, "and stays as it was")
+	write_file(path, '{"version": 1, "keys": {"fire": [%d], "lance": [%d]}}' % [KEY_J, KEY_J])
+	settings.load_file()
+	Bindings.apply(settings)
+	check(Bindings.keys_of(settings, &"lance") == Bindings.default_keys(&"lance"),
+		"a saved set that uses one key twice falls back to defaults")
+
+
+func test_rebinding() -> void:
+	var settings := Settings.new(fresh_folder("rebind").path_join("settings.json"))
+	Bindings.apply(settings)
+	check(Bindings.rebind(settings, &"lance", key_event(KEY_J)).is_empty(), "lance moves to J")
+	check(key_event(KEY_J).is_action_pressed(&"lance"), "J now charges")
+	check(not key_event(KEY_W).is_action_pressed(&"lance"), "W no longer does")
+	check(Bindings.rebind(settings, &"fire", key_event(KEY_J)).is_empty(), "giving J to pulse swaps them")
+	check(key_event(KEY_J).is_action_pressed(&"fire"), "J pulses")
+	check(key_event(KEY_SPACE).is_action_pressed(&"lance"), "and Space charges")
+	for key: Key in [KEY_ESCAPE, KEY_ENTER, KEY_T, KEY_1, KEY_TAB]:
+		check(not Bindings.rebind(settings, &"fire", key_event(key)).is_empty(), "menu keys are refused")
+	check(key_event(KEY_J).is_action_pressed(&"fire"), "a refused press changes nothing")
+	check(not Bindings.rebind(settings, &"fire", pad_event(JOY_BUTTON_START)).is_empty(), "Start is refused")
+	check(Bindings.rebind(settings, &"fire", pad_event(JOY_BUTTON_X)).is_empty(), "pad buttons swap too")
+	check(pad_event(JOY_BUTTON_X).is_action_pressed(&"fire"), "X pulses")
+	check(pad_event(JOY_BUTTON_A).is_action_pressed(&"lance"), "A charges")
+	check(Bindings.label(settings, &"fire", false) == "J" and Bindings.label(settings, &"fire", true) == "X",
+		"prompts name the bound controls")
+	settings.reset_to_defaults()
+	Bindings.apply(settings)
+	check(key_event(KEY_W).is_action_pressed(&"lance") and key_event(KEY_UP).is_action_pressed(&"lance"),
+		"defaults restore both keys")
+	check(pad_event(JOY_BUTTON_A).is_action_pressed(&"fire"), "and the buttons")
+
+
+func test_stick_gives_one_step_per_push() -> void:
+	var navigation := Navigation.new()
+	check(navigation.stick(tilt(0.3)) == Vector2i.ZERO, "a light touch does nothing")
+	check(navigation.stick(tilt(0.9)) == Vector2i.RIGHT, "a push is one step")
+	check(navigation.stick(tilt(1.0)) == Vector2i.ZERO, "holding does not repeat")
+	check(navigation.stick(tilt(0.5)) == Vector2i.ZERO and navigation.stick(tilt(0.8)) == Vector2i.ZERO,
+		"wobbling near the edge does not repeat")
+	navigation.stick(tilt(0.1))
+	check(navigation.stick(tilt(-0.9)) == Vector2i.LEFT, "after centring it steps again")
+	check(navigation.stick(tilt(0.9, JOY_AXIS_LEFT_Y)) == Vector2i.DOWN, "down is down")
+
+
+func test_longer_warnings_never_shorten_and_stay_winnable() -> void:
+	for number: int in range(1, Stage.COUNT + 1):
+		for scale: float in [0.5, 1.0, 1.25, 1.5, 2.0]:
+			var config := CombatConfig.new()
+			config.warning_scale = scale
+			var state := CombatState.new(config, FixedPolicy.new(), number)
+			advance_to(state, Phase.OPENING)
+			check(state.phase_length == roundi(config.opening_ticks * maxf(scale, 1.0)),
+				"the opening warning follows the setting at %s" % scale)
+			var guard: int = 0
+			while not state.is_over() and guard < 30000:
+				var commands: Array = bot_commands(state)
+				state.step(commands[0], commands[1])
+				guard += 1
+			check(state.outcome == Outcome.VICTORY and state.hits_taken == 0,
+				"battle %d can be won untouched at %s" % [number, scale])
+
+
+func test_training_cannot_be_lost_or_won() -> void:
+	for kind: int in Stage.Kind.size():
+		var state := CombatState.new(null, FixedPolicy.new(), 3)
+		state.practice = true
+		state.practice_kind = kind as Stage.Kind
+		state.restart()
+		var guard: int = 0
+		while guard < 6000:
+			state.step([], true)
+			guard += 1
+		check(not state.is_over() and state.player_health == 5, "standing still never loses")
+		check(state.hits_taken > 0, "but the hits are counted")
+		check(state.records.all(func(record: CombatState.ExchangeRecord) -> bool: return record.kind == kind),
+			"every exchange is the chosen attack")
+		check(state.shell_health == 0 and state.boss_health > 0 and state.shots_landed > 48,
+			"the sentry takes hits, refills and keeps no shell")
+	var normal := CombatState.new(null, FixedPolicy.new(), 3)
+	check(normal.current_record().kind == Stage.Kind.SWEEP, "a real fight keeps its own order")
+
+
+func test_scene_settings_menu_and_controls() -> void:
+	var folder: String = fresh_folder("scene_settings")
+	var game: Node = await open_scene(folder)
+	var state: CombatState = game.state
+	var view: SettingsView = game.settings_view
+	var sfx := game.get_node("Sfx") as Sfx
+
+	press(KEY_TAB)
+	check(view.visible, "Tab opens settings from the title")
+	press(KEY_LEFT)
+	press(KEY_LEFT)
+	check(game.settings.master == 8 and is_equal_approx(sfx.effects_gain, 0.8), "left lowers the volume")
+	press(KEY_DOWN)
+	for i: int in 12:
+		press(KEY_LEFT)
+	check(game.settings.music == 0 and sfx.music_gain == 0.0, "music can be silenced on its own")
+	check(sfx.effects_gain > 0.0, "without silencing effects")
+	press(KEY_DOWN)
+	press(KEY_DOWN)
+	press(KEY_RIGHT)
+	check(game.settings.warning == 1, "warning time goes up")
+	for i: int in 5:
+		press(KEY_DOWN)
+	check(view.selected == SettingsView.Row.LANCE, "down reaches the Lance row")
+	press(KEY_ENTER)
+	press(KEY_R)
+	check(view.capturing and not view.message.is_empty(), "a menu key is refused with a reason")
+	press(KEY_L)
+	check(not view.capturing, "L is taken")
+	press(KEY_ENTER)
+	press(KEY_ESCAPE)
+	check(view.visible and not view.capturing, "Esc cancels a capture without leaving")
+	press(KEY_ESCAPE)
+	check(not view.visible and not game.is_fighting(), "Esc leaves the menu")
+
+	press(KEY_ENTER)
+	check(state.config.warning_scale == 1.25, "the fight uses the longer warnings")
+	await frames(100)
+	press(KEY_W)
+	await frames(2)
+	check(not state.charging, "the old key no longer charges")
+	press(KEY_L)
+	await frames(2)
+	check(state.charging, "the new key does")
+
+	press(KEY_TAB)
+	check(not view.visible, "settings do not open in the middle of live play")
+	press(KEY_ESCAPE)
+	var frozen: int = state.tick
+	press(KEY_TAB)
+	check(view.visible, "they open from pause")
+	press(KEY_R)
+	await frames(10)
+	press(KEY_ESCAPE)
+	check(not view.visible and game.paused and state.tick == frozen, "closing returns to the pause screen")
+	await close_scene(game)
+
+	game = await open_scene(folder)
+	check(game.settings.master == 8 and game.settings.warning == 1, "settings survive a restart")
+	check(key_event(KEY_L).is_action_pressed(&"lance"), "so do controls")
+	press(KEY_M)
+	press(KEY_V)
+	await close_scene(game)
+	game = await open_scene(folder)
+	check((game.get_node("Sfx") as Sfx).muted and game.reduced_motion, "M and V are remembered")
+	press(KEY_TAB)
+	for i: int in SettingsView.Row.DEFAULTS:
+		press(KEY_DOWN)
+	press(KEY_ENTER)
+	check(game.settings.master == 10 and not game.reduced_motion, "reset restores settings")
+	check(key_event(KEY_W).is_action_pressed(&"lance"), "and controls")
+	await close_scene(game)
+
+
+func test_scene_gamepad() -> void:
+	var game: Node = await open_scene()
+	var state: CombatState = game.state
+	var view: SettingsView = game.settings_view
+
+	pad(JOY_BUTTON_BACK)
+	check(view.visible, "Back opens settings")
+	pad(JOY_BUTTON_DPAD_LEFT)
+	check(game.settings.master == 9, "D-pad changes a value")
+	root.push_input(tilt(1.0, JOY_AXIS_LEFT_Y))
+	root.push_input(tilt(0.0, JOY_AXIS_LEFT_Y))
+	check(view.selected == 1, "the stick moves through the menu")
+	pad(JOY_BUTTON_B)
+	check(not view.visible, "B leaves")
+
+	pad(JOY_BUTTON_A)
+	check(game.is_fighting(), "A starts a fight")
+	await frames(100)
+	check(state.shots_shielded == 0, "the press that starts does not fire")
+	root.push_input(tilt(-1.0))
+	root.push_input(tilt(-0.95))
+	await frames(12)
+	check(state.player_lane == -1, "the stick dodges one lane")
+	root.push_input(tilt(0.0))
+	pad(JOY_BUTTON_DPAD_RIGHT)
+	await frames(12)
+	check(state.player_lane == 0, "so does the D-pad")
+	pad(JOY_BUTTON_X)
+	await frames(2)
+	check(state.charging, "X charges the Lance")
+	check((game.get_node("Hud") as HudView).gamepad, "prompts switch to pad names")
+	press(KEY_ESCAPE)
+	pad(JOY_BUTTON_START)
+	check(not game.paused and (game.get_node("Hud") as HudView).gamepad, "Start resumes a keyboard pause")
+	pad(JOY_BUTTON_START)
+	check(game.paused, "Start pauses")
+	pad(JOY_BUTTON_Y)
+	check(not game.paused and state.tick == 0, "Y restarts from pause")
+	pad(JOY_BUTTON_START)
+	pad(JOY_BUTTON_X)
+	check(not game.is_fighting(), "X returns to the title")
+	press(KEY_A)
+	check(not (game.get_node("Hud") as HudView).gamepad, "a key switches prompts back")
+	await close_scene(game)
+
+
+func test_scene_training() -> void:
+	var folder: String = fresh_folder("scene_training")
+	var game: Node = await open_scene(folder)
+	var state: CombatState = game.state
+	var history: History = game.history
+
+	press(KEY_P)
+	check(game.is_fighting() and state.practice, "P starts training")
+	press(KEY_3)
+	check(state.practice_kind == Stage.Kind.DELAYED, "3 picks the delayed pulse")
+	await frames(400)
+	check(state.current_record().kind == Stage.Kind.DELAYED and not state.is_over(), "it is what arrives")
+	check(history.slot == 1, "number keys do not change the save slot here")
+	pad(JOY_BUTTON_RIGHT_SHOULDER)
+	check(state.practice_kind == Stage.Kind.TWIN, "RB steps to the next attack")
+	press(KEY_ESCAPE)
+	press(KEY_R)
+	check(state.practice and state.tick == 0, "restart stays in training")
+	press(KEY_ESCAPE)
+	press(KEY_T)
+	check(not game.is_fighting() and not state.practice, "T leaves training")
+	check(history.profile.fights == 0 and snapshot(folder).is_empty(), "training records nothing")
+	press(KEY_ENTER)
+	check(not state.practice and state.stage.number == 1, "the next fight is a real one")
+	await close_scene(game)
 
 
 # --- the real main scene, driven by key events -------------------------------

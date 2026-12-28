@@ -19,9 +19,10 @@ A box is ticked only when its acceptance check has passed.
 
 - [x] Three linked sentry battles and an ending
 - [x] Two weapons, delayed pulse, armour phase, progression and resume
-- [ ] Training mode
-- [ ] Remappable input, gamepad, saved settings, volume sliders,
-      warning-duration setting
+- [x] Training mode (automated tests)
+- [x] Remappable input, gamepad, saved settings, volume sliders,
+      warning-duration setting (automated tests)
+- [ ] Hands-on: a physical gamepad, the sliders and a rebound key
 - [ ] Playtest with people who do not know the controls
 - [ ] Tune battle length, health and Lance strength from real play
 

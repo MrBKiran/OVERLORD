@@ -8,6 +8,9 @@ const TICKS_PER_SECOND: int = 60
 
 var player_max_health: int = 5
 
+## The warning-time accessibility option. Below 1 is treated as 1.
+var warning_scale: float = 1.0
+
 var intro_ticks: int = 90        ## Ready pause before the first exchange.
 var ready_ticks: int = 30        ## Reset cue between exchanges.
 var opening_ticks: int = 42      ## Centre strike warning.

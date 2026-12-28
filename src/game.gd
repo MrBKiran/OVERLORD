@@ -12,8 +12,14 @@ const FxView = preload("res://src/view/fx_view.gd")
 const HudView = preload("res://src/view/hud_view.gd")
 const Sfx = preload("res://src/audio/sfx.gd")
 const Stage = preload("res://src/core/stage.gd")
+const FixedPolicy = preload("res://src/core/fixed_policy.gd")
 const History = preload("res://src/save/history.gd")
 const ProfileStore = preload("res://src/save/profile_store.gd")
+const Settings = preload("res://src/save/settings.gd")
+const SettingsView = preload("res://src/view/settings_view.gd")
+const Bindings = preload("res://src/input/bindings.gd")
+const Navigation = preload("res://src/input/navigation.gd")
+const AdaptivePolicy = preload("res://src/core/adaptive_policy.gd")
 
 ## Tests change this before adding the scene, so they never touch real saves.
 var save_folder: String = "user://profiles"
@@ -29,6 +35,9 @@ var save_folder: String = "user://profiles"
 var state := CombatState.new()
 var input_adapter := InputAdapter.new()
 var history: History
+var settings: Settings
+var settings_view := SettingsView.new()
+var navigation := Navigation.new()
 var paused: bool = false
 var reduced_motion: bool = false
 
@@ -49,6 +58,15 @@ func _ready() -> void:
 	hud.state = state
 	history = History.new(ProfileStore.new(save_folder))
 	hud.history = history
+	settings = Settings.new(save_folder.path_join("settings.json"))
+	settings.load_file()
+	hud.settings = settings
+	settings_view.name = "Settings"
+	settings_view.settings = settings
+	settings_view.visible = false
+	settings_view.changed.connect(_on_settings_changed)
+	add_child(settings_view)
+	_apply_settings()
 	go_to_title()
 
 
@@ -58,7 +76,20 @@ func is_fighting() -> bool:
 
 ## Every fight starts fresh, with its attack chooser fixed before the first cue.
 func start_fight() -> void:
-	state.policy = history.make_policy()
+	state.practice = false
+	_begin(history.make_policy())
+
+
+## Practice against one attack at a time. Lanes are drawn at even odds, nothing
+## is learned and nothing is recorded.
+func start_training() -> void:
+	state.practice = true
+	_begin(AdaptivePolicy.new(Vector2.ZERO, history.seeds.randi()))
+
+
+func _begin(policy: FixedPolicy) -> void:
+	state.policy = policy
+	state.config.warning_scale = settings.warning_scale()
 	state.set_stage(history.battle)
 	state.restart()
 	input_adapter.clear()
@@ -71,6 +102,7 @@ func start_fight() -> void:
 
 ## Leaving an unfinished fight cancels it: nothing is recorded.
 func go_to_title() -> void:
+	state.practice = false
 	state.set_stage(history.battle)
 	state.restart()
 	hud.screen = HudView.Screen.TITLE
@@ -99,23 +131,31 @@ func _reset_presentation() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# Any other key withdraws a pending "erase history".
+	if event is InputEventJoypadMotion:
+		_stick_input(event as InputEventJoypadMotion)
+		return
+	if event.is_pressed() and (event is InputEventKey or event is InputEventJoypadButton):
+		_show_prompts_for(event is InputEventJoypadButton)
+	if settings_view.visible:
+		settings_view.handle(event)
+		return
+
+	# Any other press withdraws a pending "erase history".
 	if event is InputEventKey and event.is_pressed() and not event.is_echo() \
 			and not event.is_action_pressed(&"erase_history"):
 		hud.erase_armed_ticks = 0
 
 	if event.is_action_pressed(&"toggle_sound"):
-		sfx.muted = not sfx.muted
-		hud.muted = sfx.muted
-		if sfx.muted:
-			sfx.stop_all()
-		hud.queue_redraw()
+		settings.muted = not settings.muted
+		_on_settings_changed()
 	elif event.is_action_pressed(&"toggle_music"):
-		sfx.music_on = not sfx.music_on
-		hud.music_on = sfx.music_on
-		hud.queue_redraw()
+		settings.music_on = not settings.music_on
+		_on_settings_changed()
 	elif event.is_action_pressed(&"toggle_motion"):
-		_set_reduced_motion(not reduced_motion)
+		settings.reduced_motion = not settings.reduced_motion
+		_on_settings_changed()
+	elif event.is_action_pressed(&"settings") and (not is_fighting() or paused or state.is_over()):
+		settings_view.open(is_fighting() and not state.is_over())
 	elif event.is_action_pressed(&"quit") and (not is_fighting() or paused or state.is_over()):
 		get_tree().quit()
 	elif not is_fighting():
@@ -125,23 +165,77 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed(&"pause") and not state.is_over():
 		set_paused(not paused)
 	elif event.is_action_pressed(&"restart") and (paused or state.is_over()):
-		start_fight()
+		if state.practice:
+			start_training()
+		else:
+			start_fight()
 	elif event.is_action_pressed(&"confirm") and hud.results_visible() and not paused:
 		if state.outcome == CombatState.Outcome.VICTORY and state.stage.number < history.unlocked:
 			history.select_battle(state.stage.number + 1)
 			start_fight()
 	elif not paused and not state.is_over():
+		if state.practice and _pick_practice_attack(event):
+			return
 		input_adapter.handle(event)
 
 
+## The stick is read as single steps, so holding it moves one lane.
+func _stick_input(event: InputEventJoypadMotion) -> void:
+	var step: Vector2i = navigation.stick(event)
+	if step == Vector2i.ZERO:
+		return
+	_show_prompts_for(true)
+	if settings_view.visible:
+		settings_view.navigate(step)
+	elif step.x != 0:
+		var action := InputEventAction.new()
+		action.action = &"move_left" if step.x < 0 else &"move_right"
+		action.pressed = true
+		_unhandled_input(action)
+
+
+## Prompts name the keys or the pad buttons, whichever was used last. The pause
+## screen is not redrawn by the clock, so ask for it here.
+func _show_prompts_for(gamepad: bool) -> void:
+	if hud.gamepad != gamepad:
+		hud.gamepad = gamepad
+		hud.queue_redraw()
+
+
+## In training, 1 to 4 (or LB and RB) pick the attack that comes next.
+func _pick_practice_attack(event: InputEvent) -> bool:
+	var count: int = Stage.Kind.size()
+	var kind: int = -1
+	if event is InputEventKey and event.is_pressed() and not event.is_echo():
+		var code: Key = (event as InputEventKey).physical_keycode
+		if code >= KEY_1 and code < KEY_1 + count:
+			kind = code - KEY_1
+		elif code >= KEY_KP_1 and code < KEY_KP_1 + count:
+			kind = code - KEY_KP_1
+	elif event is InputEventJoypadButton and event.is_pressed():
+		var button: JoyButton = (event as InputEventJoypadButton).button_index
+		if button == JOY_BUTTON_LEFT_SHOULDER:
+			kind = posmod(state.practice_kind - 1, count)
+		elif button == JOY_BUTTON_RIGHT_SHOULDER:
+			kind = posmod(state.practice_kind + 1, count)
+	if kind < 0:
+		return false
+	state.practice_kind = kind as Stage.Kind
+	sfx.play(&"ui_move")
+	return true
+
+
 func _title_input(event: InputEvent) -> void:
-	if event.is_action_pressed(&"confirm") or event.is_action_pressed(&"fire"):
+	var direction: int = Navigation.step(event).x
+	if event.is_action_pressed(&"move_left"):
+		direction = -1
+	elif event.is_action_pressed(&"move_right"):
+		direction = 1
+
+	if event.is_action_pressed(&"training"):
+		start_training()
+	elif event.is_action_pressed(&"confirm"):
 		start_fight()
-	elif event.is_action_pressed(&"move_left") or event.is_action_pressed(&"move_right"):
-		var direction: int = -1 if event.is_action_pressed(&"move_left") else 1
-		history.select_battle(history.battle + direction)
-		sfx.play(&"ui_move")
-		go_to_title()
 	elif event.is_action_pressed(&"slot_1"):
 		history.select_slot(1)
 	elif event.is_action_pressed(&"slot_2"):
@@ -156,7 +250,32 @@ func _title_input(event: InputEvent) -> void:
 			hud.erase_armed_ticks = 0
 		else:
 			hud.erase_armed_ticks = HudView.ERASE_CONFIRM_TICKS
+	elif event.is_action_pressed(&"fire"):
+		start_fight()
+	elif direction != 0:
+		history.select_battle(history.battle + direction)
+		sfx.play(&"ui_move")
+		go_to_title()
 	hud.queue_redraw()
+
+
+func _on_settings_changed() -> void:
+	_apply_settings()
+	settings.save_file()
+	settings_view.queue_redraw()
+
+
+func _apply_settings() -> void:
+	Bindings.apply(settings)
+	var master: float = float(settings.master) / Settings.VOLUME_STEPS
+	sfx.set_mix(master * settings.music / Settings.VOLUME_STEPS,
+		master * settings.effects / Settings.VOLUME_STEPS)
+	sfx.muted = settings.muted
+	sfx.music_on = settings.music_on
+	if sfx.muted:
+		sfx.stop_all()
+	_set_reduced_motion(settings.reduced_motion)
+	input_adapter.clear()
 
 
 func _set_reduced_motion(value: bool) -> void:
@@ -196,7 +315,7 @@ func _physics_process(_delta: float) -> void:
 			fx.on_event(event)
 			_play_event_sound(event)
 			_hold_for(event)
-			if event.kind == CombatEvent.Kind.FIGHT_ENDED:
+			if event.kind == CombatEvent.Kind.FIGHT_ENDED and not state.practice:
 				history.record_fight(state)
 
 	arena.advance()

@@ -46,23 +46,51 @@ Main scene: `res://scenes/main.tscn`.
 
 ## Controls
 
-| Key | Action |
-| --- | --- |
-| A / D or Left / Right | Dodge one lane (title screen: choose the battle) |
-| Space | Fire a pulse |
-| W or Up | Charge the Lance |
-| Enter | Start the fight, or go on to the next battle |
-| Esc | Pause and resume |
-| R | Restart (while paused, or after a fight ends) |
-| T | Back to the title screen (while paused, or after a fight ends) |
-| 1, 2, 3 | Choose a save slot (title screen) |
-| O | Sentry mode: Adaptive, Observe, Fixed (title screen) |
-| Backspace or Delete, twice | Erase the chosen slot (title screen) |
-| M / B | All sound / music on or off |
-| V | Reduced motion (no shake or hit pause, fewer particles) |
-| Q | Quit (title, pause or result screen) |
+| Keyboard | Gamepad | Action |
+| --- | --- | --- |
+| A / D or Left / Right | D-pad or left stick | Dodge one lane (title screen: choose the battle) |
+| Space | A | Fire a pulse |
+| W or Up | X | Charge the Lance |
+| Enter | A or Start | Start the fight, or go on to the next battle |
+| P | Y (title screen) | Training |
+| Tab | Back | Settings (title, pause or result screen) |
+| Esc | Start | Pause and resume |
+| R | Y | Restart (while paused, or after a fight ends) |
+| T | X | Back to the title screen (while paused, or after a fight ends) |
+| 1, 2, 3 | | Choose a save slot (title screen) |
+| O | | Sentry mode: Adaptive, Observe, Fixed (title screen) |
+| Backspace or Delete, twice | | Erase the chosen slot (title screen) |
+| M / B | | All sound / music on or off |
+| V | | Reduced motion (no shake or hit pause, fewer particles) |
+| Q | | Quit (title, pause or result screen) |
 
-The M, B and V settings are not saved yet.
+The on-screen prompts follow whichever you used last, keyboard or gamepad.
+
+## Settings and controls
+
+Press **Tab** (gamepad **Back**). Use Up and Down to pick a row, Left and Right to
+change it, and Esc (gamepad **B**) to leave.
+
+- **Master, music and effects volume**, each in steps of 10%.
+- **Warning time:** normal, 25% longer, 50% longer or twice as long. It applies
+  from the next fight. It can only make warnings longer.
+- **Reduced motion.**
+- **Dodge left, dodge right, pulse and Lance:** select one, then press the new
+  key or gamepad button. The new one replaces the old keys for that control. If
+  another control was using it, the two swap. Menu keys cannot be taken, and the
+  left stick always dodges.
+- **Reset to defaults.**
+
+Settings are saved in `settings.json` next to the save slots and are shared by
+all three.
+
+## Training
+
+Press **P** on the title screen (gamepad **Y**) to practise in the chosen hall.
+Press **1** to **4** (gamepad **LB** / **RB**) to pick the attack that comes next:
+sweep, double sweep, delayed pulse or twin rails. You cannot lose, the sentry
+cannot fall, lanes are drawn at random and nothing is recorded. Pause and press
+**T** to leave.
 
 ## How a fight works
 
@@ -143,10 +171,10 @@ version of the game is left untouched.
 & $godot --headless --path . --script res://tests/run.gd
 ```
 
-Expected last line: `PASS  60 tests`, followed by the number of checks. The exit
+Expected last line: `PASS  69 tests`, followed by the number of checks. The exit
 code is 1 if anything fails. The tests cover the combat rules, both weapons on
-all three battles, the learning, the save files, and the real main scene driven
-by key events. They save only under `user://test_profiles`.
+all three battles, the learning, the save and settings files, rebinding,
+training, and the real main scene driven by key and gamepad events. They save only under `user://test_profiles`.
 
 [The balance report](docs/balance.md) shows how the sentry treats scripted
 habits:
@@ -167,6 +195,10 @@ Automated tests cannot judge feel. Please check these on your PC:
 - [ ] Battle length and difficulty feel right for each of the three.
 - [ ] Esc and Alt-Tab pause, and resuming continues from there.
 - [ ] Reduced motion (V) stays readable.
+- [ ] Volume sliders and a rebound key behave as expected.
+- [ ] A real gamepad dodges one lane per push and every button does what the
+      table says.
+- [ ] Training lets you learn each attack.
 - [ ] After a fight, the dodge counts match what you did and survive a restart.
 
 ## Layout
@@ -180,10 +212,11 @@ src/core/                 deterministic combat rules (no nodes, no rendering)
   combat_state.gd         phases, movement, weapons, damage, win and loss
   fixed_policy.gd         the non-learning lane pattern
   adaptive_policy.gd      learned odds and the seeded draw
+  pattern_policy.gd       the reference decision code
   habit_profile.gd        dodge counts across fights
-src/save/                 save slots, recovery, progress
-src/input/                key presses to commands
-src/view/                 hall, sentry, player, effects, interface
+src/save/                 save slots, recovery, progress, settings
+src/input/                presses to commands, rebinding, gamepad
+src/view/                 hall, sentry, player, effects, interface, settings menu
 src/audio/sfx.gd          effects and layered music
 assets/                   rendered art, sound and fonts
 tools/art/                the scripts that make the art and sound
